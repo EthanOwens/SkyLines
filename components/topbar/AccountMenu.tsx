@@ -55,6 +55,7 @@ export function AccountMenu() {
   const { user } = useAuthContext();
   const syncStatus = useAppStore((s) => s.syncStatus);
   const syncFailures = useAppStore((s) => s.syncFailures);
+  const initialSync = useAppStore((s) => s.initialSync);
   const availableThemes = useAppStore((s) => s.availableThemes);
   const selectedThemeId = useAppStore((s) => s.selectedThemeId);
   const setSelectedThemeId = useAppStore((s) => s.setSelectedThemeId);
@@ -91,7 +92,10 @@ export function AccountMenu() {
   const initialSource = displayName || user.email || "?";
   const initial = initialSource.charAt(0).toUpperCase();
 
-  const statusInfo = SYNC_STATUS_DISPLAY[syncStatus] ?? SYNC_STATUS_DISPLAY.saved;
+  const statusInfo =
+    initialSync === "pending" && syncStatus !== "offline"
+      ? { label: "Catching up...", icon: Loader2, className: "animate-spin text-muted-foreground" }
+      : (SYNC_STATUS_DISPLAY[syncStatus] ?? SYNC_STATUS_DISPLAY.saved);
   const StatusIcon = statusInfo.icon;
   const firstFailure = syncFailures[0];
   const statusLabel = firstFailure

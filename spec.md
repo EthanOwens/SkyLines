@@ -106,7 +106,7 @@ Test steps:
 
 ### T4 Catching-up state after launch
 
-Status: todo
+Status: done
 Depends on: none
 Tester: no, needs a real second device's data and network conditions; the logic is checked by reading and by the build
 
@@ -287,3 +287,4 @@ Test steps:
 - [x] T1 Adding a page can't fail silently or use stale order
 - [x] T2 Opening a page without editing never changes it
 - [x] T3 An open page shows edits from other devices
+- [x] T4 Catching-up state after launch

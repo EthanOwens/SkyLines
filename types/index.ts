@@ -98,6 +98,7 @@ export interface StickyNote {
 }
 
 export type SyncStatus = "saved" | "syncing" | "offline" | "error";
+export type InitialSyncState = "pending" | "settled";
 
 export interface UserSettings {
   userId: string;

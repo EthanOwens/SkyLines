@@ -380,6 +380,8 @@ export type PullHooks = {
   onApplyError?: (err: unknown) => void;
   /** The onSnapshot listener itself died; no more snapshots will arrive on it. */
   onListenError?: (err: unknown) => void;
+  /** The first snapshot served by the server (not the cache) has been applied. */
+  onFirstServerSnapshot?: (name: string) => void;
 };
 
 type Gate = { promise: Promise<void>; release: () => void };
@@ -506,12 +508,18 @@ function subscribeCollection(opts: CollectionSubscription): Unsubscribe {
   // same stale row and applying the change twice.
   let queue: Promise<void> = Promise.resolve();
   let first = true;
+  let serverReported = false;
 
+  // Metadata changes are included so the cache-to-server transition is seen even
+  // when no documents changed; docChanges() is empty for those events.
   return onSnapshot(
     q,
+    { includeMetadataChanges: true },
     (snapshot) => {
       const isFirst = first;
       first = false;
+      const isFirstFromServer = !snapshot.metadata.fromCache && !serverReported;
+      if (isFirstFromServer) serverReported = true;
       let changes = snapshot.docChanges();
       if (changes.length > 0) hooks?.onActivity?.();
       if (opts.orderChanges) changes = opts.orderChanges(changes);
@@ -545,6 +553,7 @@ function subscribeCollection(opts: CollectionSubscription): Unsubscribe {
         .finally(() => {
           if (isFirst) ready?.release();
           if (changes.length > 0) hooks?.onIdle?.();
+          if (isFirstFromServer && !ctx.cancelled) hooks?.onFirstServerSnapshot?.(name);
         });
     },
     (err) => {

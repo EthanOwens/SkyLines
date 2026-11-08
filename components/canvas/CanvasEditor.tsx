@@ -220,6 +220,19 @@ export function CanvasEditor({ note }: Props) {
 
   useEffect(() => {
     let cancelled = false;
+    let stopWaiting: (() => void) | null = null;
+    const waitForSettled = () =>
+      new Promise<void>((resolve) => {
+        if (useAppStore.getState().initialSync === "settled") return resolve();
+        const unsubscribe = useAppStore.subscribe((state) => {
+          if (state.initialSync === "settled") stopWaiting?.();
+        });
+        stopWaiting = () => {
+          unsubscribe();
+          stopWaiting = null;
+          resolve();
+        };
+      });
     setPagesLoading(true);
     setPages([]);
     setSelectedPageId(null);
@@ -230,6 +243,13 @@ export function CanvasEditor({ note }: Props) {
       // Notes from before pages existed have no page rows: create a default
       // page and carry over canvasData. Tiptap-only content needs a live editor
       // and is migrated in handleMount.
+      if (notePages.length === 0) {
+        // The pages may still be on their way from the server.
+        await waitForSettled();
+        if (cancelled) return;
+        notePages = await getPages(note.id, note.userId);
+      }
+
       if (notePages.length === 0) {
         let creation = inFlightDefaultPageCreation.get(note.id);
         if (!creation) {
@@ -261,6 +281,7 @@ export function CanvasEditor({ note }: Props) {
 
     return () => {
       cancelled = true;
+      stopWaiting?.();
     };
   }, [note.id, note.userId]);
 
@@ -486,6 +507,15 @@ export function CanvasEditor({ note }: Props) {
       remoteCandidateRef.current = null;
       setNewerPage(null);
 
+      // Read-only until the first server data has landed, so a stale device
+      // can't edit old content.
+      const syncReadonly = () =>
+        editor.updateInstanceState({ isReadonly: useAppStore.getState().initialSync === "pending" });
+      syncReadonly();
+      const stopReadonlyWatcher = useAppStore.subscribe((state, prev) => {
+        if (state.initialSync !== prev.initialSync) syncReadonly();
+      });
+
       // Persists only when the document differs from what was last loaded or
       // saved.
       const saveIfChanged = () => {
@@ -577,6 +607,8 @@ export function CanvasEditor({ note }: Props) {
         currentPageIdRef.current = null;
         stopEditingWatcher();
         stopStoreWatcher();
+        stopReadonlyWatcher();
+        if (!editor.isDisposed) editor.updateInstanceState({ isReadonly: false });
         if (saveTimer.current) clearTimeout(saveTimer.current);
         unlisten();
         stopConfinementWatcher();

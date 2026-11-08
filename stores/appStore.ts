@@ -1,7 +1,16 @@
 import { create } from "zustand";
 import type { Editor } from "@tiptap/react";
 import type { Editor as TldrawEditor, TLShapeId } from "@tldraw/tldraw";
-import type { Folder, Note, Notebook, Page, SyncFailure, SyncStatus, UserSettings } from "@/types";
+import type {
+  Folder,
+  InitialSyncState,
+  Note,
+  Notebook,
+  Page,
+  SyncFailure,
+  SyncStatus,
+  UserSettings,
+} from "@/types";
 import type { Theme } from "@/lib/themes/types";
 import { BUILTIN_THEMES } from "@/lib/themes/builtin";
 import type { ClipboardEntry } from "@/lib/clipboard/sidebarClipboard";
@@ -32,6 +41,9 @@ interface AppState {
   sidebarOpen: boolean;
   syncStatus: SyncStatus;
   syncFailures: SyncFailure[];
+  // "pending" until the first server snapshots land after launch; the canvas is
+  // read-only meanwhile.
+  initialSync: InitialSyncState;
   // The Ribbon is a sibling of the editor, so it reaches the Tiptap editor
   // through here. Null when no text editor is active.
   activeEditor: Editor | null;
@@ -91,6 +103,7 @@ interface AppState {
   setSidebarOpen: (open: boolean) => void;
   setSyncStatus: (status: SyncStatus) => void;
   setSyncFailures: (failures: SyncFailure[]) => void;
+  setInitialSync: (state: InitialSyncState) => void;
   setActiveEditor: (editor: Editor | null) => void;
   requestLinkDialog: () => void;
   setActiveCanvasEditor: (editor: TldrawEditor | null) => void;
@@ -123,6 +136,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   sidebarOpen: true,
   syncStatus: "saved",
   syncFailures: [],
+  initialSync: "pending",
   activeEditor: null,
   linkDialogRequest: 0,
   activeCanvasEditor: null,
@@ -171,6 +185,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   setSidebarOpen: (open) => set({ sidebarOpen: open }),
   setSyncStatus: (syncStatus) => set({ syncStatus }),
   setSyncFailures: (syncFailures) => set({ syncFailures }),
+  setInitialSync: (initialSync) => set({ initialSync }),
   setActiveEditor: (activeEditor) => set({ activeEditor }),
   requestLinkDialog: () => set((s) => ({ linkDialogRequest: s.linkDialogRequest + 1 })),
   setActiveCanvasEditor: (activeCanvasEditor) => set({ activeCanvasEditor }),
