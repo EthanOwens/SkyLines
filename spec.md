@@ -126,7 +126,7 @@ Test steps:
 
 ### T5 Backups tab to view and restore losing versions
 
-Status: todo
+Status: done
 Depends on: none
 Tester: yes, conflicts can be seeded by inserting rows into `sync_conflicts` for a note the tester created
 
@@ -288,3 +288,4 @@ Test steps:
 - [x] T2 Opening a page without editing never changes it
 - [x] T3 An open page shows edits from other devices
 - [x] T4 Catching-up state after launch
+- [x] T5 Backups tab to view and restore losing versions

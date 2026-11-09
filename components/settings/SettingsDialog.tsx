@@ -24,6 +24,7 @@ import {
 import { useAuthContext } from "@/components/AuthProvider";
 import { useUserSettings } from "@/hooks/useUserSettings";
 import { useDeletedNotes } from "@/hooks/useDeletedNotes";
+import { useSyncConflicts } from "@/hooks/useSyncConflicts";
 import { restoreNote } from "@/lib/db/notes";
 import { emptyNoteHistory, HISTORY_RETENTION_MS } from "@/lib/sync/cleanup";
 import { Input } from "@/components/ui/input";
@@ -61,7 +62,7 @@ const AESTHETICS: {
   },
 ];
 
-type TabId = "appearance" | "history";
+type TabId = "appearance" | "history" | "backups";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -77,6 +78,11 @@ export function SettingsDialog({ open, onOpenChange }: SettingsDialogProps) {
   const settings = useUserSettings(user?.uid);
   const deleted = useDeletedNotes(user?.uid);
   const [tab, setTab] = useState<TabId>("appearance");
+  const { backups, restore } = useSyncConflicts(
+    user?.uid,
+    open && tab === "backups",
+  );
+  const [backupMessage, setBackupMessage] = useState<string | null>(null);
   const [confirmEmpty, setConfirmEmpty] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const [search, setSearch] = useState("");
@@ -88,6 +94,7 @@ export function SettingsDialog({ open, onOpenChange }: SettingsDialogProps) {
   const tabs: { id: TabId; label: string }[] = [
     { id: "appearance", label: "Appearance" },
     { id: "history", label: "History" },
+    { id: "backups", label: "Backups" },
   ];
   const activeTab = tab;
 
@@ -120,7 +127,10 @@ export function SettingsDialog({ open, onOpenChange }: SettingsDialogProps) {
                 key={t.id}
                 type="button"
                 data-settings-tab={t.id}
-                onClick={() => setTab(t.id)}
+                onClick={() => {
+                  setTab(t.id);
+                  setBackupMessage(null);
+                }}
                 className={cn(
                   "rounded-md px-2.5 py-1.5 text-left text-sm hover:bg-muted",
                   activeTab === t.id && "bg-muted font-medium",
@@ -237,6 +247,80 @@ export function SettingsDialog({ open, onOpenChange }: SettingsDialogProps) {
                             </li>
                           );
                         })}
+                      </ul>
+                    </ScrollArea>
+                  </>
+                )}
+              </section>
+            )}
+            {activeTab === "backups" && (
+              <section className="flex flex-col gap-3">
+                <h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                  Backups
+                </h3>
+                {backups.length === 0 ? (
+                  <p
+                    className="text-sm text-muted-foreground"
+                    data-backups-nothing
+                  >
+                    There are no backups.
+                  </p>
+                ) : (
+                  <>
+                    <p className="text-xs text-muted-foreground">
+                      Versions replaced during sync are kept for 30 days.
+                    </p>
+                    {backupMessage && (
+                      <p className="text-xs text-destructive">
+                        {backupMessage}
+                      </p>
+                    )}
+                    <ScrollArea
+                      className="h-80 rounded-md border bg-muted/20"
+                      data-backups-list
+                    >
+                      <ul className="flex flex-col gap-1 p-1">
+                        {backups.map((backup) => (
+                          <li
+                            key={backup.id}
+                            data-backup={backup.id}
+                            className="flex items-center justify-between gap-2 rounded-md px-2 py-1.5 hover:bg-muted"
+                          >
+                            <div className="min-w-0">
+                              <p className="truncate text-sm">
+                                {backup.title || "Untitled"}
+                              </p>
+                              <p className="text-xs text-muted-foreground">
+                                {backup.kind === "page" ? "Page" : "Note"} -{" "}
+                                {new Date(backup.createdAt).toLocaleString()}
+                              </p>
+                            </div>
+                            <Button
+                              variant="outline"
+                              size="sm"
+                              data-backup-restore
+                              onClick={() => {
+                                setBackupMessage(null);
+                                void restore(backup)
+                                  .then((ok) => {
+                                    if (!ok)
+                                      setBackupMessage(
+                                        "The original no longer exists",
+                                      );
+                                  })
+                                  .catch((err) => {
+                                    console.error(
+                                      "[SettingsDialog] restore failed",
+                                      err,
+                                    );
+                                    setBackupMessage("Restore failed");
+                                  });
+                              }}
+                            >
+                              Restore
+                            </Button>
+                          </li>
+                        ))}
                       </ul>
                     </ScrollArea>
                   </>
