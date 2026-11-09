@@ -191,7 +191,7 @@ Test steps:
 
 ### T8 Insert ribbon tab replaces File
 
-Status: todo
+Status: done
 Depends on: none
 Tester: yes, tab contents and state are DOM-observable
 
@@ -291,3 +291,4 @@ Test steps:
 - [x] T5 Backups tab to view and restore losing versions
 - [x] T6 Notes deleted on another device don't linger as zombies
 - [x] T7 Resizable sidebars
+- [x] T8 Insert ribbon tab replaces File
