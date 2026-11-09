@@ -25,6 +25,7 @@ import {
   upsertStickyNoteFromRemote,
   type RemoteStickyNoteData,
 } from "@/lib/db/stickyNotes";
+import { reconcileCollection } from "./reconcile";
 import { recordSyncConflict } from "@/lib/db/syncConflicts";
 import {
   getUserSettingsRow,
@@ -414,6 +415,10 @@ type PullContext = {
   pending: PendingChange[];
   retrying: boolean;
   cancelled: boolean;
+  /** A change failed to apply, so the local state isn't a trustworthy basis for reconcile. */
+  applyErrored: boolean;
+  /** Doc ids of the first server snapshot per reconciled collection. */
+  serverIds: { notes?: Set<string>; pages?: Set<string> };
 };
 
 function createPullContext(): PullContext {
@@ -424,6 +429,8 @@ function createPullContext(): PullContext {
     pending: [],
     retrying: false,
     cancelled: false,
+    applyErrored: false,
+    serverIds: {},
   };
 }
 
@@ -482,6 +489,23 @@ function sortFolderChanges(
   return [...changes].sort((a, b) => depth(a.doc.id) - depth(b.doc.id));
 }
 
+/** Runs once both notes and pages have reported their first server snapshot. */
+async function runReconcile(ctx: PullContext, userId: string): Promise<void> {
+  const { notes, pages } = ctx.serverIds;
+  if (!notes || !pages) return;
+  if (ctx.applyErrored || ctx.pending.length > 0) {
+    console.warn("[sync/reconcile] skipped: a first-snapshot change failed to apply");
+    return;
+  }
+  try {
+    await reconcileCollection({ name: "notes", userId, serverIds: notes });
+    if (ctx.cancelled) return;
+    await reconcileCollection({ name: "pages", userId, serverIds: pages });
+  } catch (err) {
+    console.error("[sync/reconcile] failed", err);
+  }
+}
+
 type CollectionSubscription = {
   name: string;
   collectionName: string;
@@ -495,6 +519,8 @@ type CollectionSubscription = {
   ready?: Gate;
   /** Parent collections: a successful apply may unblock deferred children. */
   unblocksChildren?: boolean;
+  /** Set for collections whose first server snapshot feeds reconcile. */
+  reconcile?: "notes" | "pages";
   orderChanges?: (
     changes: DocumentChange<DocumentData>[],
   ) => DocumentChange<DocumentData>[];
@@ -520,6 +546,10 @@ function subscribeCollection(opts: CollectionSubscription): Unsubscribe {
       first = false;
       const isFirstFromServer = !snapshot.metadata.fromCache && !serverReported;
       if (isFirstFromServer) serverReported = true;
+      if (opts.reconcile && isFirst && snapshot.metadata.fromCache) {
+        console.log(`[sync/reconcile] ${name}: first snapshot is from cache, waiting for the server`);
+      }
+      const serverDocIds = isFirstFromServer && opts.reconcile ? new Set(snapshot.docs.map((d) => d.id)) : null;
       let changes = snapshot.docChanges();
       if (changes.length > 0) hooks?.onActivity?.();
       if (opts.orderChanges) changes = opts.orderChanges(changes);
@@ -540,6 +570,7 @@ function subscribeCollection(opts: CollectionSubscription): Unsubscribe {
                 });
               } else {
                 console.error(`[sync/pull] failed to apply ${name} change`, err);
+                ctx.applyErrored = true;
                 hooks?.onApplyError?.(err);
               }
             }
@@ -548,12 +579,17 @@ function subscribeCollection(opts: CollectionSubscription): Unsubscribe {
         })
         .catch((err) => {
           console.error(`[sync/pull] failed to apply ${name} changes`, err);
+          ctx.applyErrored = true;
           hooks?.onApplyError?.(err);
         })
         .finally(() => {
           if (isFirst) ready?.release();
           if (changes.length > 0) hooks?.onIdle?.();
           if (isFirstFromServer && !ctx.cancelled) hooks?.onFirstServerSnapshot?.(name);
+          if (serverDocIds && opts.reconcile && !ctx.cancelled) {
+            ctx.serverIds[opts.reconcile] = serverDocIds;
+            void runReconcile(ctx, opts.userId);
+          }
         });
     },
     (err) => {
@@ -596,6 +632,7 @@ export function subscribeNotePull(userId: string, ctx: PullContext, hooks?: Pull
     waitFor: [ctx.notebooksReady, ctx.foldersReady],
     ready: ctx.notesReady,
     unblocksChildren: true,
+    reconcile: "notes",
   });
 }
 
@@ -627,6 +664,7 @@ export function subscribePagePull(userId: string, ctx: PullContext, hooks?: Pull
     hooks,
     apply: applyPageChange,
     waitFor: [ctx.notesReady],
+    reconcile: "pages",
   });
 }
 

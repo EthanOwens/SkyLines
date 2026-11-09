@@ -319,3 +319,34 @@ export async function restoreNote(noteId: string): Promise<void> {
   );
   notifyDataChange("local");
 }
+
+/** Live, clean, previously synced note ids: the only rows reconcile may remove. */
+export async function getCleanSyncedNoteIds(userId: string): Promise<string[]> {
+  const db = await getDb();
+  const rows = await db.select<{ id: string }[]>(
+    `SELECT id FROM ${TABLE} WHERE user_id = $1 AND deleted_at IS NULL AND dirty = 0 AND synced_at IS NOT NULL`,
+    [userId],
+  );
+  return rows.map((r) => r.id);
+}
+
+/**
+ * Soft-deletes notes the server no longer has, with their clean pages at the
+ * same timestamp (so restoreNote brings them back). Never dirties a row, so
+ * nothing is pushed.
+ */
+export async function softDeleteNotesFromReconcile(noteIds: string[]): Promise<void> {
+  if (noteIds.length === 0) return;
+  const db = await getDb();
+  const now = Date.now();
+  for (const id of noteIds) {
+    await db.execute(
+      `BEGIN;
+       UPDATE pages SET deleted_at = $1 WHERE note_id = $2 AND deleted_at IS NULL AND dirty = 0;
+       UPDATE ${TABLE} SET deleted_at = $1 WHERE id = $2 AND deleted_at IS NULL AND dirty = 0;
+       COMMIT;`,
+      [now, id],
+    );
+  }
+  notifyDataChange("remote");
+}

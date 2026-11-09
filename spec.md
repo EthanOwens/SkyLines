@@ -148,7 +148,7 @@ Test steps:
 
 ### T6 Notes deleted on another device don't linger as zombies
 
-Status: todo
+Status: done
 Depends on: T4
 Tester: no, it needs a Firestore document removed from outside the app
 
@@ -289,3 +289,4 @@ Test steps:
 - [x] T3 An open page shows edits from other devices
 - [x] T4 Catching-up state after launch
 - [x] T5 Backups tab to view and restore losing versions
+- [x] T6 Notes deleted on another device don't linger as zombies

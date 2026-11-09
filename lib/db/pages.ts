@@ -264,3 +264,27 @@ export async function getDeletedPagesOfNote(noteId: string): Promise<Page[]> {
   );
   return rows.map(rowToPage);
 }
+
+/** Live, clean, previously synced page ids: the only rows reconcile may remove. */
+export async function getCleanSyncedPageIds(userId: string): Promise<string[]> {
+  const db = await getDb();
+  const rows = await db.select<{ id: string }[]>(
+    `SELECT id FROM ${TABLE} WHERE user_id = $1 AND deleted_at IS NULL AND dirty = 0 AND synced_at IS NOT NULL`,
+    [userId],
+  );
+  return rows.map((r) => r.id);
+}
+
+/** Soft-deletes pages the server no longer has without dirtying them, so nothing is pushed. */
+export async function softDeletePagesFromReconcile(pageIds: string[]): Promise<void> {
+  if (pageIds.length === 0) return;
+  const db = await getDb();
+  const now = Date.now();
+  for (const id of pageIds) {
+    await db.execute(
+      `UPDATE ${TABLE} SET deleted_at = $1 WHERE id = $2 AND deleted_at IS NULL AND dirty = 0`,
+      [now, id],
+    );
+  }
+  notifyDataChange("remote");
+}
