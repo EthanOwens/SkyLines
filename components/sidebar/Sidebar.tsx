@@ -1,6 +1,6 @@
 "use client";
 
-import { useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import type { User } from "firebase/auth";
 import { signOut } from "firebase/auth";
@@ -11,6 +11,13 @@ import { getOrCreateDefaultNotebookId } from "@/lib/db/notebooks";
 import { nextOrderValue } from "@/lib/dnd/sidebar";
 import { useAppStore } from "@/stores/appStore";
 import { FolderTree } from "./FolderTree";
+import { ResizeHandle } from "./ResizeHandle";
+import {
+  DEFAULT_SIDEBAR_WIDTHS,
+  clampSidebarWidth,
+  getSidebarWidths,
+  setSidebarWidth,
+} from "@/lib/sidebarWidths";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Separator } from "@/components/ui/separator";
 import { Button } from "@/components/ui/button";
@@ -65,6 +72,15 @@ export function Sidebar({ user }: Props) {
   const folders = useAppStore((s) => s.folders);
   const { create: newNote, creating } = useCreateNote(user.uid);
   const sidebarRef = useRef<HTMLDivElement>(null);
+  const [width, setWidth] = useState(DEFAULT_SIDEBAR_WIDTHS.note);
+
+  useEffect(() => {
+    setWidth(getSidebarWidths().note);
+  }, []);
+
+  function otherSidebarWidth() {
+    return document.querySelector<HTMLElement>("[data-page-sidebar]")?.offsetWidth ?? 0;
+  }
 
   // Create in the open notebook; fall back to the default notebook only when
   // none is open.
@@ -94,7 +110,7 @@ export function Sidebar({ user }: Props) {
 
   if (!sidebarOpen) {
     return (
-      <div className="flex h-full w-12 flex-col items-center gap-2 border-r border-border bg-sidebar py-3">
+      <div data-note-sidebar className="flex h-full w-12 flex-col items-center gap-2 border-r border-border bg-sidebar py-3">
         <Tooltip>
           <TooltipTrigger
             render={
@@ -133,8 +149,21 @@ export function Sidebar({ user }: Props) {
   return (
     <div
       ref={sidebarRef}
-      className="flex h-full w-60 shrink-0 flex-col border-r border-border bg-sidebar"
+      data-note-sidebar
+      style={{ width }}
+      className="relative flex h-full shrink-0 flex-col border-r border-border bg-sidebar"
     >
+      <ResizeHandle
+        label="Resize sidebar"
+        getWidth={() => sidebarRef.current?.offsetWidth ?? width}
+        clamp={(w) => clampSidebarWidth("note", w, otherSidebarWidth())}
+        onResize={setWidth}
+        onCommit={(w) => setSidebarWidth("note", w)}
+        onReset={() => {
+          setWidth(DEFAULT_SIDEBAR_WIDTHS.note);
+          setSidebarWidth("note", DEFAULT_SIDEBAR_WIDTHS.note);
+        }}
+      />
       {/* Header */}
       <div className="flex h-12 items-center justify-between px-3">
         <span className="text-sm font-semibold text-sidebar-foreground">Skylines</span>

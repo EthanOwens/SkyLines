@@ -167,7 +167,7 @@ Test steps:
 
 ### T7 Resizable sidebars
 
-Status: todo
+Status: done
 Depends on: none
 Tester: yes, the drag can be simulated with pointer events on the handle; native window drag is not involved
 
@@ -290,3 +290,4 @@ Test steps:
 - [x] T4 Catching-up state after launch
 - [x] T5 Backups tab to view and restore losing versions
 - [x] T6 Notes deleted on another device don't linger as zombies
+- [x] T7 Resizable sidebars
