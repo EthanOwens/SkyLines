@@ -135,7 +135,7 @@ export function switchToToolExplicitly(editor: Editor, toolId: string) {
 export function resumeEditingWithRichTextTool(editor: Editor, shapeId: TLShapeId) {
   switchToToolExplicitly(editor, "rich-text");
   const shape = editor.getShape(shapeId);
-  if (!shape || shape.type !== "rich-text" || !editor.canEditShape(shapeId)) return;
+  if (!shape || (shape.type !== "rich-text" && shape.type !== "table") || !editor.canEditShape(shapeId)) return;
   shapesWithEditSessionOwnedByThisTool.add(shapeId);
   editor.select(shapeId);
   editor.setEditingShape(shapeId);
@@ -330,7 +330,7 @@ class PointingShape extends StateNode {
     const { editor } = this;
     const hitShape = this.hitShape;
 
-    if (hitShape.type !== "rich-text") return;
+    if (hitShape.type !== "rich-text" && hitShape.type !== "table") return;
 
     useAppStore.getState().setPendingEditClickPoint({
       shapeId: hitShape.id,

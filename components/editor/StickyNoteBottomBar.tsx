@@ -60,7 +60,7 @@ function BottomBarBtn({
 export function StickyNoteBottomBar({ editor, focused, collapsed }: Props) {
   const state = useEditorState({
     editor,
-    selector: ({ editor }) => (editor ? selectFormatActionState(editor) : null),
+    selector: ({ editor }) => (editor && !editor.isDestroyed ? selectFormatActionState(editor) : null),
   });
 
   // editor starts null and useEditorState doesn't refresh when it arrives

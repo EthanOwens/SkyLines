@@ -77,7 +77,8 @@ function shapeTitle(shape: ShapeRecord, records: StoreRecord[]): string {
   if (shape.type === "image") return imageAsset(shape, records)?.props?.name?.trim() || "Image";
   const text = extractPlainText(shapeDoc(shape), TITLE_LENGTH);
   if (text) return text;
-  return shape.type === "rich-text" ? "Text box" : shape.type;
+  if (shape.type === "rich-text") return "Text box";
+  return shape.type === "table" ? "Table" : shape.type;
 }
 
 // Reading order (top to bottom, then left to right) so previews start with

@@ -9,6 +9,7 @@ import {
   DefaultFillStyle,
   DefaultSizeStyle,
   GeoShapeGeoStyle,
+  createShapeId,
   react,
   useValue,
   type Editor,
@@ -18,7 +19,7 @@ import {
   type TLDefaultFillStyle,
   type TLDefaultSizeStyle,
 } from "@tldraw/tldraw";
-import { switchToToolExplicitly } from "@/components/canvas/RichTextTool";
+import { resumeEditingWithRichTextTool, switchToToolExplicitly } from "@/components/canvas/RichTextTool";
 import { StickyNotesHome } from "@/components/sticky/StickyNotesHome";
 import { cn } from "@/lib/utils";
 import { useAppStore } from "@/stores/appStore";
@@ -130,7 +131,7 @@ function InsertTab() {
 
   const liveState = useEditorState({
     editor: activeEditor,
-    selector: ({ editor }) => (editor ? selectFormatActionState(editor) : null),
+    selector: ({ editor }) => (editor && !editor.isDestroyed ? selectFormatActionState(editor) : null),
   });
 
   const state = activeEditor && liveState ? liveState : NEUTRAL_FORMAT_STATE;
@@ -153,12 +154,22 @@ function InsertTab() {
     if (activeEditor) requestLinkDialog();
   }
 
+  function insertTable() {
+    if (!activeCanvasEditor) return;
+    const id = createShapeId();
+    const { w, h } = activeCanvasEditor.getShapeUtil("table").getDefaultProps();
+    const center = activeCanvasEditor.getViewportPageBounds().center;
+    activeCanvasEditor.markHistoryStoppingPoint("insert table");
+    activeCanvasEditor.createShape({ id, type: "table", x: center.x - w / 2, y: center.y - h / 2 });
+    resumeEditingWithRichTextTool(activeCanvasEditor, id);
+  }
+
   return (
     <div className="flex items-center gap-0.5 overflow-x-auto">
       <FormatBtn
         tip={activeCanvasEditor ? "Table" : "Open a canvas page"}
         disabled={!activeCanvasEditor}
-        onClick={() => {}}
+        onClick={insertTable}
       >
         <TableIcon className="h-3.5 w-3.5" />
       </FormatBtn>
@@ -187,7 +198,7 @@ function FormatTab() {
   // useEditorState.
   const liveState = useEditorState({
     editor: activeEditor,
-    selector: ({ editor }) => (editor ? selectFormatActionState(editor) : null),
+    selector: ({ editor }) => (editor && !editor.isDestroyed ? selectFormatActionState(editor) : null),
   });
 
   const state = activeEditor && liveState ? liveState : NEUTRAL_FORMAT_STATE;

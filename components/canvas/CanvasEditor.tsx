@@ -38,6 +38,7 @@ import { revealImage } from "@/lib/tiptap/imageId";
 import { useAppStore } from "@/stores/appStore";
 import type { Note, Page as PageType } from "@/types";
 import { RichTextShapeUtil, useCopyShapeReference, type RichTextShape } from "./RichTextShape";
+import { TableShapeUtil } from "./TableShape";
 import {
   RichTextTool,
   installRichTextToolAutoReturn,
@@ -46,7 +47,7 @@ import {
 
 // Module-level so <Tldraw> sees stable identities; it rebuilds internal
 // registries otherwise.
-const shapeUtils = [RichTextShapeUtil];
+const shapeUtils = [RichTextShapeUtil, TableShapeUtil];
 const tools = [RichTextTool];
 // Module-level for a stable identity. Files are never deleted, so remove is a no-op.
 const assetStore: TLAssetStore = {

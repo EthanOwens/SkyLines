@@ -212,7 +212,7 @@ Test steps:
 
 ### T9 Insert a table onto the canvas
 
-Status: todo
+Status: done
 Depends on: T8
 Tester: yes, shape creation and cell contents are observable through the editor and DOM
 
@@ -292,3 +292,4 @@ Test steps:
 - [x] T6 Notes deleted on another device don't linger as zombies
 - [x] T7 Resizable sidebars
 - [x] T8 Insert ribbon tab replaces File
+- [x] T9 Insert a table onto the canvas
