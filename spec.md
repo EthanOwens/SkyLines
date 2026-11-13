@@ -236,7 +236,7 @@ Test steps:
 
 ### T10 Table rows, columns, resizing, selection and clipboard
 
-Status: todo
+Status: done
 Depends on: T9
 Tester: yes, grid state and sizes are observable; clipboard events can be dispatched as in CLAUDE.md
 
@@ -266,6 +266,8 @@ Tester: yes, computed text is observable in the DOM
 
 Add a pure-TypeScript formula engine in `lib/tables/formula.ts`: a cell whose stored text starts with `=` is evaluated for display, with the raw text shown while editing. Support numbers, `+ - * /`, parentheses, unary minus, cell references (`A1`), ranges (`A1:B3`) and the functions SUM, AVERAGE, MIN, MAX, COUNT; references resolve recursively with cycle detection. Blank cells count as 0 in arithmetic and are skipped in ranges, text cells are 0 (and skipped in ranges). Errors display as `#ERROR!` (syntax), `#REF!` (outside the grid), `#DIV/0!`, `#CYCLE!`. Evaluate at render only and never store results. When rows or columns are inserted or deleted (T10), rewrite references in stored formulas so they keep pointing at the same cells (a reference to a deleted row or column becomes `#REF!`). Numeric results display without trailing noise (round to 10 decimal places). Add a small unit-style check of the engine that can run in the build (a script under `scripts/` invoked with `node`, or a test run by the functions suite if easier) and report its result.
 
+Also make the table click like a spreadsheet (added from T9 feedback). A single click on a cell selects that cell immediately, even when the table isn't selected or being edited. The whole table moves by a small drag bar along its top edge, like the text box's, rather than by dragging the grid or the corner cell. Clicking a column letter or row number selects that whole column or row, and shift-click extends across headers. Dragging a selected column or row header moves it to a new position, remapping `cells` and `colWidths`/`rowHeights` and rewriting formula references the same way as insert/delete.
+
 Files: `lib/tables/formula.ts` (new), `components/canvas/TableShape.tsx`
 
 Acceptance:
@@ -273,13 +275,15 @@ Acceptance:
 - `=A1/0` shows `#DIV/0!`; a self-referencing cell shows `#CYCLE!`; `=A99` beyond the grid shows `#REF!`; `=1+` shows `#ERROR!`.
 - Editing a referenced cell updates dependents; the stored cell text is the formula, not the result.
 - Inserting a row above row 1 changes `=A1` to `=A2` in the shifted cell.
+- One click on a cell of an unselected table selects that cell; the top drag bar moves the table; clicking a header selects its column or row; dragging a header moves the column or row with its contents and size.
 - `npx tsc --noEmit` and `npm run build` pass.
 
 Test steps:
 1. Insert a table; enter 1, 2, 3 in A1:A3 and `=SUM(A1:A3)` in A4: A4 shows 6. Change A2 to 5: A4 shows 9.
 2. Enter `=A1/0` in B1: `#DIV/0!`. Enter `=B2` in B2: `#CYCLE!`.
 3. Insert a row above row 1: the sum cell is now in A5 and still shows 9.
-4. Delete the note you created.
+4. Click empty canvas, then click C2 once: C2 is selected. Drag the top bar: the table moves. Click header B: column B is selected. Drag header A past B: the columns swap, contents and widths included.
+5. Delete the note you created.
 
 ## Progress
 
@@ -293,3 +297,4 @@ Test steps:
 - [x] T7 Resizable sidebars
 - [x] T8 Insert ribbon tab replaces File
 - [x] T9 Insert a table onto the canvas
+- [x] T10 Table rows, columns, resizing, selection and clipboard
