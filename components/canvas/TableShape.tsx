@@ -19,7 +19,10 @@ import {
   type TLBaseShape,
 } from "@tldraw/tldraw";
 import { useAppStore } from "@/stores/appStore";
+import { cellKey, columnLabel, createCellDisplay, parseCellKey, rewriteFormulaRefs } from "@/lib/tables/formula";
 import { suppressReenterEditAfterEndingSession } from "./RichTextTool";
+
+export { cellKey, columnLabel };
 
 export const TABLE_GUTTER_WIDTH = 36;
 export const TABLE_HEADER_HEIGHT = 24;
@@ -47,20 +50,6 @@ export type TableShape = TLBaseShape<"table", TableShapeProps>;
 
 export const tableShapeMigrations = createShapePropsMigrationSequence({ sequence: [] });
 
-export function columnLabel(index: number): string {
-  let label = "";
-  let n = index;
-  do {
-    label = String.fromCharCode(65 + (n % 26)) + label;
-    n = Math.floor(n / 26) - 1;
-  } while (n >= 0);
-  return label;
-}
-
-export function cellKey(col: number, row: number): string {
-  return `${columnLabel(col)}${row + 1}`;
-}
-
 function sum(values: number[]) {
   return values.reduce((a, b) => a + b, 0);
 }
@@ -76,14 +65,6 @@ type Axis = "col" | "row";
 type Grid = Pick<TableShapeProps, "colWidths" | "rowHeights" | "cells">;
 type GridWithSize = Grid & Pick<TableShapeProps, "w" | "h">;
 
-function parseKey(key: string): Pos | null {
-  const m = /^([A-Z]+)(\d+)$/.exec(key);
-  if (!m) return null;
-  let col = 0;
-  for (const ch of m[1]) col = col * 26 + (ch.charCodeAt(0) - 64);
-  return { col: col - 1, row: Number(m[2]) - 1 };
-}
-
 function withSize(grid: Grid): GridWithSize {
   return {
     ...grid,
@@ -95,9 +76,9 @@ function withSize(grid: Grid): GridWithSize {
 function remapCells(cells: Record<string, string>, map: (pos: Pos) => Pos | null) {
   const next: Record<string, string> = {};
   for (const [key, value] of Object.entries(cells)) {
-    const pos = parseKey(key);
+    const pos = parseCellKey(key);
     const moved = pos && map(pos);
-    if (moved) next[cellKey(moved.col, moved.row)] = value;
+    if (moved) next[cellKey(moved.col, moved.row)] = rewriteFormulaRefs(value, map);
   }
   return next;
 }
@@ -137,18 +118,43 @@ function deleteLines(grid: Grid, axis: Axis, start: number, end: number): GridWi
   );
 }
 
+// Moves lines start..end so the block begins at index `to` among the remaining lines.
+function moveLines(grid: Grid, axis: Axis, start: number, end: number, to: number): GridWithSize {
+  const sizes = axis === "col" ? grid.colWidths : grid.rowHeights;
+  const indices = sizes.map((_, i) => i);
+  const remaining = indices.filter((i) => i < start || i > end);
+  const block = indices.filter((i) => i >= start && i <= end);
+  const order = [...remaining.slice(0, to), ...block, ...remaining.slice(to)];
+  const newIndex: number[] = [];
+  order.forEach((old, i) => (newIndex[old] = i));
+  const nextSizes = order.map((i) => sizes[i]);
+  const cells = remapCells(grid.cells, (p) => {
+    if (axis === "col") return { col: newIndex[p.col] ?? p.col, row: p.row };
+    return { col: p.col, row: newIndex[p.row] ?? p.row };
+  });
+  return withSize(
+    axis === "col"
+      ? { colWidths: nextSizes, rowHeights: grid.rowHeights, cells }
+      : { colWidths: grid.colWidths, rowHeights: nextSizes, cells },
+  );
+}
+
 // Tab-separated rows; values with tabs, quotes or newlines are quoted like Excel does.
-function toTsv(cells: Record<string, string>, range: Range): string {
+function toTsv(cells: Record<string, string>, rowIdx: number[], colIdx: number[]): string {
   const lines: string[] = [];
-  for (let r = range.r0; r <= range.r1; r++) {
+  for (const r of rowIdx) {
     const line: string[] = [];
-    for (let c = range.c0; c <= range.c1; c++) {
+    for (const c of colIdx) {
       const value = cells[cellKey(c, r)] ?? "";
       line.push(/[\t\n\r"]/.test(value) ? `"${value.replace(/"/g, '""')}"` : value);
     }
     lines.push(line.join("\t"));
   }
   return lines.join("\n");
+}
+
+function span(from: number, to: number) {
+  return Array.from({ length: to - from + 1 }, (_, i) => from + i);
 }
 
 function parseTsv(text: string): string[][] {
@@ -251,10 +257,15 @@ function TableShapeComponent({ shape }: { shape: TableShape }) {
   const gridRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   // The active cell is the anchor; shift-extension moves the focus end of the range.
-  const [anchorPos, setAnchor] = useState<Pos>({ col: 0, row: 0 });
+  const [anchorPos, setAnchorRaw] = useState<Pos>({ col: 0, row: 0 });
   const [focusPos, setFocus] = useState<Pos>({ col: 0, row: 0 });
+  // Ctrl-toggled whole columns or rows besides the anchor/focus range.
+  const [multi, setMulti] = useState<{ axis: Axis; ranges: Range[] } | null>(null);
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
   const menuRef = useRef<HTMLDivElement>(null);
+  const dragCleanupRef = useRef<(() => void) | null>(null);
+  const menuPressedRef = useRef(false);
+  const [moveDrop, setMoveDrop] = useState<{ axis: Axis; px: number } | null>(null);
   const [editingCell, setEditingCell] = useState<(Pos & { value: string }) | null>(null);
   // Set while Escape or a commit key is closing the input, so its blur doesn't commit again.
   const closingInputRef = useRef(false);
@@ -262,6 +273,7 @@ function TableShapeComponent({ shape }: { shape: TableShape }) {
   const { colWidths, rowHeights, cells } = shape.props;
   const cols = colWidths.length;
   const rows = rowHeights.length;
+  const displayCell = createCellDisplay(cells, cols, rows);
 
   function clamp(pos: Pos): Pos {
     return {
@@ -279,9 +291,65 @@ function TableShapeComponent({ shape }: { shape: TableShape }) {
     r1: Math.max(selected.row, focused.row),
   };
 
+  function setAnchor(pos: Pos) {
+    setAnchorRaw(pos);
+    setMulti(null);
+  }
+
   function select(pos: Pos, extend = false) {
-    if (!extend) setAnchor(pos);
+    if (!extend) setAnchorRaw(pos);
+    setMulti(null);
     setFocus(pos);
+  }
+
+  const allRanges: Range[] = multi ? [...multi.ranges, range] : [range];
+  const inSelection = (pos: Pos) =>
+    allRanges.some((r) => pos.col >= r.c0 && pos.col <= r.c1 && pos.row >= r.r0 && pos.row <= r.r1);
+  const isLineRange = (axis: Axis, r: Range) =>
+    axis === "col" ? r.r0 === 0 && r.r1 === rows - 1 : r.c0 === 0 && r.c1 === cols - 1;
+  const lineSelected = (axis: Axis, index: number) =>
+    allRanges.some(
+      (r) =>
+        isLineRange(axis, r) && (axis === "col" ? index >= r.c0 && index <= r.c1 : index >= r.r0 && index <= r.r1),
+    );
+  const selectedIndices = (axis: Axis) =>
+    [...new Set(allRanges.flatMap((r) => (axis === "col" ? span(r.c0, r.c1) : span(r.r0, r.r1))))].sort(
+      (a, b) => a - b,
+    );
+
+  function toggleLine(axis: Axis, index: number) {
+    const lo = (r: Range) => (axis === "col" ? r.c0 : r.r0);
+    const hi = (r: Range) => (axis === "col" ? r.c1 : r.r1);
+    const part = (r: Range, a: number, b: number): Range =>
+      axis === "col" ? { ...r, c0: a, c1: b } : { ...r, r0: a, r1: b };
+    const base = multi?.axis === axis ? allRanges : [range];
+    const ranges = base.filter((r) => isLineRange(axis, r));
+    const hit = ranges.findIndex((r) => index >= lo(r) && index <= hi(r));
+    let next: Range[];
+    if (hit >= 0) {
+      const r = ranges[hit];
+      next = ranges.filter((_, i) => i !== hit);
+      if (lo(r) < index) next.push(part(r, lo(r), index - 1));
+      if (hi(r) > index) next.push(part(r, index + 1, hi(r)));
+    } else {
+      next = [
+        ...ranges,
+        axis === "col"
+          ? { c0: index, c1: index, r0: 0, r1: rows - 1 }
+          : { c0: 0, c1: cols - 1, r0: index, r1: index },
+      ];
+    }
+    if (next.length === 0) {
+      const cell = axis === "col" ? { col: index, row: 0 } : { col: 0, row: index };
+      setAnchorRaw(cell);
+      setFocus(cell);
+      setMulti(null);
+      return;
+    }
+    const main = next[next.length - 1];
+    setAnchorRaw({ col: main.c0, row: main.r0 });
+    setFocus({ col: main.c1, row: main.r1 });
+    setMulti(next.length > 1 ? { axis, ranges: next.slice(0, -1) } : null);
   }
 
   const hasInput = editingCell !== null;
@@ -347,27 +415,30 @@ function TableShapeComponent({ shape }: { shape: TableShape }) {
     editor.updateShape<TableShape>({ id: shape.id, type: "table", props: next });
   }
 
-  function clearRange(target: Range) {
+  function clearRanges(targets: Range[]) {
     const latest = editor.getShape<TableShape>(shape.id);
     if (!latest) return;
     const next = { ...latest.props.cells };
-    for (let r = target.r0; r <= target.r1; r++) {
-      for (let c = target.c0; c <= target.c1; c++) delete next[cellKey(c, r)];
+    for (const target of targets) {
+      for (let r = target.r0; r <= target.r1; r++) {
+        for (let c = target.c0; c <= target.c1; c++) delete next[cellKey(c, r)];
+      }
     }
     if (Object.keys(next).length === Object.keys(latest.props.cells).length) return;
     editor.markHistoryStoppingPoint("clear table cells");
     editor.updateShape<TableShape>({ id: shape.id, type: "table", props: { cells: next } });
   }
 
-  function insertLine(axis: Axis, after: boolean) {
+  function insertLine(axis: Axis, after: boolean, atEnd = false) {
     const latest = editor.getShape<TableShape>(shape.id);
     if (!latest) return;
     const lo = axis === "col" ? range.c0 : range.r0;
     const hi = axis === "col" ? range.c1 : range.r1;
-    applyGrid(insertLines(latest.props, axis, after ? hi + 1 : lo, 1), `insert table ${axis}`);
-    if (!after) {
+    const size = axis === "col" ? latest.props.colWidths.length : latest.props.rowHeights.length;
+    applyGrid(insertLines(latest.props, axis, atEnd ? size : after ? hi + 1 : lo, 1), `insert table ${axis}`);
+    if (!after && !atEnd) {
       const shift = (p: Pos): Pos => (axis === "col" ? { ...p, col: p.col + 1 } : { ...p, row: p.row + 1 });
-      setAnchor(shift(selected));
+      setAnchorRaw(shift(selected));
       setFocus(shift(focused));
     }
   }
@@ -375,21 +446,39 @@ function TableShapeComponent({ shape }: { shape: TableShape }) {
   function deleteLine(axis: Axis) {
     const latest = editor.getShape<TableShape>(shape.id);
     if (!latest) return;
-    const next = deleteLines(
-      latest.props,
-      axis,
-      axis === "col" ? range.c0 : range.r0,
-      axis === "col" ? range.c1 : range.r1,
-    );
-    if (next) applyGrid(next, `delete table ${axis}`);
+    const indices = selectedIndices(axis);
+    if (indices.length >= (axis === "col" ? cols : rows)) return;
+    // Contiguous groups, deleted from the end so earlier indices stay valid.
+    const groups: [number, number][] = [];
+    for (const i of indices) {
+      const last = groups[groups.length - 1];
+      if (last && last[1] === i - 1) last[1] = i;
+      else groups.push([i, i]);
+    }
+    let grid: Grid = latest.props;
+    for (const [start, end] of groups.reverse()) {
+      const next = deleteLines(grid, axis, start, end);
+      if (!next) return;
+      grid = next;
+    }
+    applyGrid(withSize(grid), `delete table ${axis}`);
+    setMulti(null);
   }
 
   function copyRange(e: React.ClipboardEvent, cut: boolean) {
     if (!isEditing || editingCell) return;
     e.preventDefault();
     e.stopPropagation();
-    e.clipboardData.setData("text/plain", toTsv(cells, range));
-    if (cut) clearRange(range);
+    const axis = multi?.axis;
+    const tsv = axis
+      ? toTsv(
+          cells,
+          axis === "row" ? selectedIndices("row") : span(0, rows - 1),
+          axis === "col" ? selectedIndices("col") : span(0, cols - 1),
+        )
+      : toTsv(cells, span(range.r0, range.r1), span(range.c0, range.c1));
+    e.clipboardData.setData("text/plain", tsv);
+    if (cut) clearRanges(allRanges);
   }
 
   function pasteBlock(e: React.ClipboardEvent<HTMLDivElement>) {
@@ -474,25 +563,164 @@ function TableShapeComponent({ shape }: { shape: TableShape }) {
     handle.addEventListener("pointercancel", onEnd);
   }
 
+  function startMove(e: React.PointerEvent, handle: HTMLElement, axis: Axis) {
+    const latest = editor.getShape<TableShape>(shape.id);
+    if (!latest) return;
+    const sizes = axis === "col" ? latest.props.colWidths : latest.props.rowHeights;
+    const start = axis === "col" ? range.c0 : range.r0;
+    const end = axis === "col" ? range.c1 : range.r1;
+    const starts: number[] = [];
+    sizes.reduce((acc, size, i) => ((starts[i] = acc), acc + size), 0);
+    const blockCenter = starts[start] + sum(sizes.slice(start, end + 1)) / 2;
+    const remaining = sizes.map((_, i) => i).filter((i) => i < start || i > end);
+    const startPoint = axis === "col" ? e.clientX : e.clientY;
+    const zoom = editor.getZoomLevel();
+    let dragged = false;
+    const pointOf = (ev: PointerEvent) => (axis === "col" ? ev.clientX : ev.clientY);
+    const target = (ev: PointerEvent) => {
+      const center = blockCenter + (pointOf(ev) - startPoint) / zoom;
+      return remaining.filter((i) => starts[i] + sizes[i] / 2 < center).length;
+    };
+    handle.setPointerCapture(e.pointerId);
+    const onMove = (ev: PointerEvent) => {
+      ev.stopPropagation();
+      if (!dragged && Math.abs(pointOf(ev) - startPoint) < 4) return;
+      dragged = true;
+      const to = target(ev);
+      if (to === start) {
+        setMoveDrop(null);
+        return;
+      }
+      const before = remaining[to - 1];
+      setMoveDrop({ axis, px: before === undefined ? 0 : starts[before] + sizes[before] });
+    };
+    const onEnd = (ev: PointerEvent) => {
+      ev.stopPropagation();
+      handle.removeEventListener("pointermove", onMove);
+      handle.removeEventListener("pointerup", onEnd);
+      handle.removeEventListener("pointercancel", onEnd);
+      setMoveDrop(null);
+      if (!dragged || ev.type === "pointercancel") return;
+      const to = target(ev);
+      if (to === start) return;
+      const current = editor.getShape<TableShape>(shape.id);
+      if (!current) return;
+      applyGrid(moveLines(current.props, axis, start, end, to), `move table ${axis}`);
+      const last = to + (end - start);
+      if (axis === "col") {
+        setAnchor({ col: to, row: 0 });
+        setFocus({ col: last, row: rows - 1 });
+      } else {
+        setAnchor({ col: 0, row: to });
+        setFocus({ col: cols - 1, row: last });
+      }
+    };
+    handle.addEventListener("pointermove", onMove);
+    handle.addEventListener("pointerup", onEnd);
+    handle.addEventListener("pointercancel", onEnd);
+  }
+
   // Stopping the capture-phase event keeps it from tldraw but also from descendants'
-  // React handlers, so cell and resize clicks are resolved here from the target.
+  // React handlers, so cell, header and resize clicks are resolved here from the target.
   function onGridPointerDown(e: React.PointerEvent<HTMLElement>) {
-    if (!isEditing) return;
-    e.stopPropagation();
     const target = e.target as HTMLElement;
     const handle = target.closest<HTMLElement>("[data-resize]");
-    if (handle && e.button === 0) {
-      startResize(e, handle);
+    const header = target.closest<HTMLElement>("[data-header]");
+    const cell = target.closest<HTMLElement>("[data-cell]");
+    if (!isEditing) {
+      // A single press starts editing, except while a drawing tool is active.
+      const tool = editor.getCurrentToolId();
+      if (e.button !== 0 || (tool !== "select" && tool !== "rich-text") || !(header || cell)) return;
+      e.stopPropagation();
+      editor.select(shape.id);
+      editor.setEditingShape(shape.id);
+    } else {
+      e.stopPropagation();
+      if (handle && e.button === 0) {
+        startResize(e, handle);
+        return;
+      }
+    }
+    if (header) {
+      const kind = header.dataset.header;
+      const index = Number(header.dataset.index);
+      if (e.button === 2) {
+        // Right-clicking a header selects that line unless it is already inside the selection.
+        if (kind === "col" && !lineSelected("col", index)) {
+          setAnchor({ col: index, row: 0 });
+          setFocus({ col: index, row: rows - 1 });
+        } else if (kind === "row" && !lineSelected("row", index)) {
+          setAnchor({ col: 0, row: index });
+          setFocus({ col: cols - 1, row: index });
+        }
+        return;
+      }
+      if (e.button !== 0) return;
+      const toggleModifier = /Mac/i.test(navigator.platform) ? e.metaKey : e.ctrlKey;
+      if (toggleModifier && (kind === "col" || kind === "row")) {
+        toggleLine(kind, index);
+        gridRef.current?.focus();
+        return;
+      }
+      if (kind === "all") {
+        setAnchor({ col: 0, row: 0 });
+        setFocus({ col: cols - 1, row: rows - 1 });
+      } else if (kind === "col") {
+        const wasSelected =
+          isEditing && !multi && range.r0 === 0 && range.r1 === rows - 1 && index >= range.c0 && index <= range.c1;
+        if (wasSelected && !e.shiftKey) {
+          startMove(e, header, "col");
+          return;
+        }
+        setAnchor({ col: e.shiftKey ? selected.col : index, row: 0 });
+        setFocus({ col: index, row: rows - 1 });
+      } else {
+        const wasSelected =
+          isEditing && !multi && range.c0 === 0 && range.c1 === cols - 1 && index >= range.r0 && index <= range.r1;
+        if (wasSelected && !e.shiftKey) {
+          startMove(e, header, "row");
+          return;
+        }
+        setAnchor({ col: 0, row: e.shiftKey ? selected.row : index });
+        setFocus({ col: cols - 1, row: index });
+      }
+      gridRef.current?.focus();
       return;
     }
-    const cell = target.closest<HTMLElement>("[data-cell]");
     if (!cell || target.closest("input")) return;
     const pos = { col: Number(cell.dataset.col), row: Number(cell.dataset.row) };
-    const inRange = pos.col >= range.c0 && pos.col <= range.c1 && pos.row >= range.r0 && pos.row <= range.r1;
-    if (e.button === 2 && inRange) return;
+    if (e.button === 2 && inSelection(pos)) return;
     select(pos, e.button === 0 && e.shiftKey);
     gridRef.current?.focus();
+    if (e.button === 0) startDragSelect(pos);
   }
+
+  function startDragSelect(origin: Pos) {
+    dragCleanupRef.current?.();
+    let last = cellKey(origin.col, origin.row);
+    const onMove = (ev: PointerEvent) => {
+      const hit = document.elementFromPoint(ev.clientX, ev.clientY)?.closest<HTMLElement>("[data-cell]");
+      if (!hit || !gridRef.current?.contains(hit)) return;
+      const key = hit.dataset.cell!;
+      if (key === last) return;
+      last = key;
+      setFocus({ col: Number(hit.dataset.col), row: Number(hit.dataset.row) });
+    };
+    const stop = () => {
+      window.removeEventListener("pointermove", onMove, true);
+      window.removeEventListener("pointerup", stop, true);
+      window.removeEventListener("pointercancel", stop, true);
+      window.removeEventListener("blur", stop);
+      dragCleanupRef.current = null;
+    };
+    window.addEventListener("pointermove", onMove, true);
+    window.addEventListener("pointerup", stop, true);
+    window.addEventListener("pointercancel", stop, true);
+    window.addEventListener("blur", stop);
+    dragCleanupRef.current = stop;
+  }
+
+  useEffect(() => () => dragCleanupRef.current?.(), []);
 
   useEffect(() => {
     if (!menu) return;
@@ -551,7 +779,7 @@ function TableShapeComponent({ shape }: { shape: TableShape }) {
     } else if (e.key === "Tab") {
       select(clamp({ col: selected.col + (e.shiftKey ? -1 : 1), row: selected.row }));
     } else if (e.key === "Delete" || e.key === "Backspace") {
-      clearRange(range);
+      clearRanges(allRanges);
     } else if (e.key.length === 1) {
       startEdit(selected, e.key);
     } else {
@@ -560,15 +788,21 @@ function TableShapeComponent({ shape }: { shape: TableShape }) {
     e.preventDefault();
   }
 
+  function runMenuItem(run: () => void) {
+    setMenu(null);
+    run();
+    gridRef.current?.focus();
+  }
+
   const interactive = isEditing ? stopEventPropagation : undefined;
   const menuItems = [
     { label: "Insert row above", run: () => insertLine("row", false), disabled: rows >= MAX_ROWS },
     { label: "Insert row below", run: () => insertLine("row", true), disabled: rows >= MAX_ROWS },
     { label: "Insert column left", run: () => insertLine("col", false), disabled: cols >= MAX_COLUMNS },
     { label: "Insert column right", run: () => insertLine("col", true), disabled: cols >= MAX_COLUMNS },
-    { label: "Delete row", run: () => deleteLine("row"), disabled: range.r1 - range.r0 + 1 >= rows },
-    { label: "Delete column", run: () => deleteLine("col"), disabled: range.c1 - range.c0 + 1 >= cols },
-    { label: "Clear cells", run: () => clearRange(range), disabled: false },
+    { label: "Delete row", run: () => deleteLine("row"), disabled: selectedIndices("row").length >= rows },
+    { label: "Delete column", run: () => deleteLine("col"), disabled: selectedIndices("col").length >= cols },
+    { label: "Clear cells", run: () => clearRanges(allRanges), disabled: false },
   ];
 
   return (
@@ -587,7 +821,7 @@ function TableShapeComponent({ shape }: { shape: TableShape }) {
         onCut={(e) => copyRange(e, true)}
         onPaste={pasteBlock}
         onContextMenu={(e) => {
-          if (!isEditing || !(e.target as HTMLElement).closest("[data-cell]")) return;
+          if (!isEditing || !(e.target as HTMLElement).closest("[data-cell], [data-header]")) return;
           e.preventDefault();
           e.stopPropagation();
           setMenu({ x: e.clientX, y: e.clientY });
@@ -598,7 +832,8 @@ function TableShapeComponent({ shape }: { shape: TableShape }) {
           display: "grid",
           gridTemplateColumns: `${TABLE_GUTTER_WIDTH}px ${colWidths.map((w) => `${w}px`).join(" ")}`,
           gridTemplateRows: `${TABLE_HEADER_HEIGHT}px ${rowHeights.map((h) => `${h}px`).join(" ")}`,
-          pointerEvents: isEditing ? "all" : "none",
+          pointerEvents: "all",
+          position: "relative",
           background: "var(--background)",
           color: "var(--foreground)",
           border: isEditing ? "1px solid var(--ring)" : "1px solid var(--border)",
@@ -606,21 +841,39 @@ function TableShapeComponent({ shape }: { shape: TableShape }) {
           outline: "none",
           fontSize: 13,
           overflow: "hidden",
+          userSelect: "none",
         }}
       >
-        {/* Dragging the corner while editing ends the session so tldraw can move the shape. */}
+        {/* Outside the capture wrapper, so tldraw sees the press and drags the shape. */}
         <div
-          style={{ ...gutterStyle, cursor: isEditing ? "grab" : undefined }}
+          title="Drag to move table"
           onPointerDown={(e) => {
             if (isEditing && e.button === 0) {
               editor.setEditingShape(null);
               suppressReenterEditAfterEndingSession();
             }
           }}
+          style={{
+            position: "absolute",
+            top: 0,
+            left: 0,
+            right: 0,
+            height: 7,
+            zIndex: 2,
+            cursor: "grab",
+            background: isEditing ? "var(--ring)" : "color-mix(in srgb, var(--muted-foreground) 25%, transparent)",
+            opacity: isEditing ? 0.6 : 1,
+          }}
         />
+        <div data-header="all" style={gutterStyle} />
         <div style={{ display: "contents" }} onPointerDownCapture={onGridPointerDown} onTouchEndCapture={interactive}>
           {colWidths.map((_, c) => (
-            <div key={`h${c}`} style={{ ...gutterStyle, position: "relative" }}>
+            <div
+              key={`h${c}`}
+              data-header="col"
+              data-index={c}
+              style={{ ...gutterStyle, position: "relative" }}
+            >
               {columnLabel(c)}
               {isEditing && (
                 <div
@@ -633,7 +886,7 @@ function TableShapeComponent({ shape }: { shape: TableShape }) {
           ))}
           {rowHeights.map((_, r) => (
             <div key={`r${r}`} style={{ display: "contents" }}>
-              <div style={{ ...gutterStyle, position: "relative" }}>
+              <div data-header="row" data-index={r} style={{ ...gutterStyle, position: "relative" }}>
                 {r + 1}
                 {isEditing && (
                   <div
@@ -645,8 +898,7 @@ function TableShapeComponent({ shape }: { shape: TableShape }) {
               </div>
               {colWidths.map((_, c) => {
                 const isSelected = isEditing && selected.col === c && selected.row === r;
-                const inRange =
-                  isEditing && c >= range.c0 && c <= range.c1 && r >= range.r0 && r <= range.r1;
+                const inRange = isEditing && inSelection({ col: c, row: r });
                 const isInput = editingCell?.col === c && editingCell.row === r;
                 return (
                   <div
@@ -692,7 +944,7 @@ function TableShapeComponent({ shape }: { shape: TableShape }) {
                         }}
                       />
                     ) : (
-                      cells[cellKey(c, r)] ?? ""
+                      displayCell(cellKey(c, r))
                     )}
                   </div>
                 );
@@ -700,7 +952,62 @@ function TableShapeComponent({ shape }: { shape: TableShape }) {
             </div>
           ))}
         </div>
+        {moveDrop && (
+          <div
+            style={{
+              position: "absolute",
+              background: "var(--ring)",
+              zIndex: 3,
+              pointerEvents: "none",
+              ...(moveDrop.axis === "col"
+                ? { left: TABLE_GUTTER_WIDTH + moveDrop.px - 1, top: 0, width: 2, height: "100%" }
+                : { top: TABLE_HEADER_HEIGHT + moveDrop.px - 1, left: 0, height: 2, width: "100%" }),
+            }}
+          />
+        )}
       </div>
+      {(
+        [
+          { axis: "col", disabled: cols >= MAX_COLUMNS, label: "Add column", style: { left: shape.props.w + 2, top: TABLE_HEADER_HEIGHT, width: 18, height: 24 } },
+          { axis: "row", disabled: rows >= MAX_ROWS, label: "Add row", style: { top: shape.props.h + 2, left: TABLE_GUTTER_WIDTH, height: 18, width: 24 } },
+        ] as const
+      ).map((b) => (
+        <button
+          key={b.axis}
+          type="button"
+          title={b.label}
+          aria-label={b.label}
+          disabled={b.disabled}
+          onPointerDown={(e) => {
+            e.stopPropagation();
+            e.preventDefault();
+            if (e.button !== 0 || b.disabled) return;
+            insertLine(b.axis, true, true);
+          }}
+          onPointerUp={(e) => e.stopPropagation()}
+          onClick={(e) => e.stopPropagation()}
+          className="opacity-30 hover:opacity-100"
+          style={{
+            position: "absolute",
+            pointerEvents: "all",
+            zIndex: 4,
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+            padding: 0,
+            fontSize: 14,
+            lineHeight: 1,
+            borderRadius: 4,
+            border: "1px solid var(--border)",
+            background: "var(--background)",
+            color: "var(--foreground)",
+            cursor: b.disabled ? "default" : "pointer",
+            ...b.style,
+          }}
+        >
+          +
+        </button>
+      ))}
       {menu &&
         createPortal(
           <div
@@ -727,10 +1034,21 @@ function TableShapeComponent({ shape }: { shape: TableShape }) {
                 key={item.label}
                 role="menuitem"
                 disabled={item.disabled}
+                // Act on pointerdown: moving focus to the button can end the shape's edit session
+                // before a real click fires. onClick covers keyboard activation.
+                onPointerDown={(e) => {
+                  e.stopPropagation();
+                  e.preventDefault();
+                  if (e.button !== 0 || item.disabled) return;
+                  menuPressedRef.current = true;
+                  runMenuItem(item.run);
+                }}
                 onClick={() => {
-                  setMenu(null);
-                  item.run();
-                  gridRef.current?.focus();
+                  if (menuPressedRef.current) {
+                    menuPressedRef.current = false;
+                    return;
+                  }
+                  if (!item.disabled) runMenuItem(item.run);
                 }}
                 className="hover:bg-accent"
                 style={{

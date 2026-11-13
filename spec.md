@@ -260,13 +260,13 @@ Test steps:
 
 ### T11 Table formulas
 
-Status: todo
+Status: done
 Depends on: T10
 Tester: yes, computed text is observable in the DOM
 
 Add a pure-TypeScript formula engine in `lib/tables/formula.ts`: a cell whose stored text starts with `=` is evaluated for display, with the raw text shown while editing. Support numbers, `+ - * /`, parentheses, unary minus, cell references (`A1`), ranges (`A1:B3`) and the functions SUM, AVERAGE, MIN, MAX, COUNT; references resolve recursively with cycle detection. Blank cells count as 0 in arithmetic and are skipped in ranges, text cells are 0 (and skipped in ranges). Errors display as `#ERROR!` (syntax), `#REF!` (outside the grid), `#DIV/0!`, `#CYCLE!`. Evaluate at render only and never store results. When rows or columns are inserted or deleted (T10), rewrite references in stored formulas so they keep pointing at the same cells (a reference to a deleted row or column becomes `#REF!`). Numeric results display without trailing noise (round to 10 decimal places). Add a small unit-style check of the engine that can run in the build (a script under `scripts/` invoked with `node`, or a test run by the functions suite if easier) and report its result.
 
-Also make the table click like a spreadsheet (added from T9 feedback). A single click on a cell selects that cell immediately, even when the table isn't selected or being edited. The whole table moves by a small drag bar along its top edge, like the text box's, rather than by dragging the grid or the corner cell. Clicking a column letter or row number selects that whole column or row, and shift-click extends across headers. Dragging a selected column or row header moves it to a new position, remapping `cells` and `colWidths`/`rowHeights` and rewriting formula references the same way as insert/delete.
+Also make the table click like a spreadsheet (added from T9 feedback). A single click on a cell selects that cell immediately, even when the table isn't selected or being edited. The whole table moves by a small drag bar along its top edge, like the text box's, rather than by dragging the grid or the corner cell. Clicking a column letter or row number selects that whole column or row, and shift-click extends across headers. Dragging a selected column or row header moves it to a new position, remapping `cells` and `colWidths`/`rowHeights` and rewriting formula references the same way as insert/delete. Also (T11 feedback): pressing a cell and dragging across others selects the rectangle between them, like shift-click; and small "+" buttons at the table's right and bottom edges append a column or row, with the cell context menu's insert and delete items working on a real mouse click. Ctrl+click (Cmd+click on macOS) on column letters or row numbers adds or removes that column or row from the selection, so several non-adjacent columns or rows can be selected; Delete clears them all, Delete row/column removes them all, copy puts the selected lines on the clipboard in order, and header drag-move stays limited to one contiguous block.
 
 Files: `lib/tables/formula.ts` (new), `components/canvas/TableShape.tsx`
 
@@ -276,6 +276,8 @@ Acceptance:
 - Editing a referenced cell updates dependents; the stored cell text is the formula, not the result.
 - Inserting a row above row 1 changes `=A1` to `=A2` in the shifted cell.
 - One click on a cell of an unselected table selects that cell; the top drag bar moves the table; clicking a header selects its column or row; dragging a header moves the column or row with its contents and size.
+- Dragging from A1 to C3 selects A1:C3; the right-edge "+" adds a column and the bottom-edge "+" adds a row; the context menu items work with a real mouse click.
+- Ctrl+clicking headers A and C selects columns A and C but not B; Ctrl+clicking A again deselects it.
 - `npx tsc --noEmit` and `npm run build` pass.
 
 Test steps:
@@ -298,3 +300,4 @@ Test steps:
 - [x] T8 Insert ribbon tab replaces File
 - [x] T9 Insert a table onto the canvas
 - [x] T10 Table rows, columns, resizing, selection and clipboard
+- [x] T11 Table formulas
