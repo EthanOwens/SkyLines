@@ -2,10 +2,12 @@
 
 import { useEffect } from "react";
 import {
+  getInitialSyncState,
   getSyncFailures,
   getSyncStatus,
   scheduleDirtyPush,
   startSyncEngine,
+  subscribeInitialSync,
   subscribeSyncFailures,
   subscribeSyncStatus,
 } from "@/lib/sync/engine";
@@ -25,6 +27,7 @@ import { useAppStore } from "@/stores/appStore";
 export function useSyncEngine(userId: string | undefined) {
   const setSyncStatus = useAppStore((s) => s.setSyncStatus);
   const setSyncFailures = useAppStore((s) => s.setSyncFailures);
+  const setInitialSync = useAppStore((s) => s.setInitialSync);
 
   useEffect(() => {
     if (!userId) return;
@@ -33,6 +36,8 @@ export function useSyncEngine(userId: string | undefined) {
     const unsubscribeStatus = subscribeSyncStatus(setSyncStatus);
     setSyncFailures(getSyncFailures());
     const unsubscribeFailures = subscribeSyncFailures(setSyncFailures);
+    setInitialSync(getInitialSyncState());
+    const unsubscribeInitialSync = subscribeInitialSync(setInitialSync);
     const stopEngine = startSyncEngine(userId);
     const unsubscribeDataChange = subscribeDataChange((origin) => {
       if (origin === "local") scheduleDirtyPush(userId);
@@ -57,6 +62,8 @@ export function useSyncEngine(userId: string | undefined) {
       unsubscribeStatus();
       unsubscribeFailures();
       stopEngine();
+      unsubscribeInitialSync();
+      setInitialSync("settled");
     };
-  }, [userId, setSyncStatus, setSyncFailures]);
+  }, [userId, setSyncStatus, setSyncFailures, setInitialSync]);
 }

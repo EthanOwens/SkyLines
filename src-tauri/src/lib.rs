@@ -517,6 +517,34 @@ pub fn run() {
             ",
             kind: tauri_plugin_sql::MigrationKind::Up,
         },
+        // Palette slot (note-1..note-8) for sidebar color coding; NULL = none.
+        tauri_plugin_sql::Migration {
+            version: 9,
+            description: "add notes.color and pages.color",
+            sql: "
+                ALTER TABLE notes ADD COLUMN color TEXT;
+                ALTER TABLE pages ADD COLUMN color TEXT;
+            ",
+            kind: tauri_plugin_sql::MigrationKind::Up,
+        },
+        // One row per user; no row means defaults. updated_at is NULL until the
+        // first write.
+        tauri_plugin_sql::Migration {
+            version: 10,
+            description: "create user_settings table",
+            sql: "
+                CREATE TABLE user_settings (
+                  user_id         TEXT PRIMARY KEY,
+                  auto_color      INTEGER NOT NULL DEFAULT 1,
+                  color_bookend   INTEGER NOT NULL DEFAULT 1,
+                  color_highlight INTEGER NOT NULL DEFAULT 0,
+                  updated_at      INTEGER,
+                  dirty           INTEGER NOT NULL DEFAULT 0,
+                  synced_at       INTEGER
+                );
+            ",
+            kind: tauri_plugin_sql::MigrationKind::Up,
+        },
     ];
 
     let mut builder = tauri::Builder::default();
@@ -524,7 +552,9 @@ pub fn run() {
     #[cfg(desktop)]
     {
         // Registered first so a second launch exits before anything else starts.
-        builder = builder.plugin(tauri_plugin_single_instance::init(|_app, _argv, _cwd| {}));
+        builder = builder.plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
+            show_main_window(app);
+        }));
 
         // Only the handler is set up here. The shortcut itself is registered in
         // setup(), so a collision with another app's shortcut can't fail

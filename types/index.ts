@@ -48,6 +48,8 @@ export interface Note {
   canvasData?: object | null; // Tldraw snapshot
   // Order among siblings in the sidebar.
   order: number;
+  // Palette slot (note-1..note-8); null = none.
+  color: string | null;
   createdAt: number;
   updatedAt: number;
   // Sync bookkeeping.
@@ -67,6 +69,7 @@ export interface Page {
   canvasData?: object | null; // Tldraw snapshot
   // Sibling display order within a note, mirroring `Note.order`.
   order: number;
+  color: string | null;
   createdAt: number;
   updatedAt: number;
   // Sync bookkeeping.
@@ -95,9 +98,21 @@ export interface StickyNote {
 }
 
 export type SyncStatus = "saved" | "syncing" | "offline" | "error";
+export type InitialSyncState = "pending" | "settled";
+
+export interface UserSettings {
+  userId: string;
+  autoColor: boolean;
+  colorBookend: boolean;
+  colorHighlight: boolean;
+  // 0 and not dirty when no row exists yet.
+  updatedAt: number;
+  dirty: boolean;
+  syncedAt: number | null;
+}
 
 export interface SyncFailure {
-  table: "folders" | "notes" | "notebooks" | "pages" | "stickyNotes";
+  table: "folders" | "notes" | "notebooks" | "pages" | "stickyNotes" | "userSettings";
   id: string;
   name: string;
   reason: "too-big" | "rejected";

@@ -1,4 +1,4 @@
-import type { SyncFailure, SyncStatus } from "@/types";
+import type { InitialSyncState, SyncFailure, SyncStatus } from "@/types";
 import { pushDirtyRows } from "./push";
 import { startPullSync, type PullHooks } from "./pull";
 
@@ -77,6 +77,39 @@ export function subscribeSyncStatus(listener: (status: SyncStatus) => void): () 
   statusListeners.add(listener);
   return () => {
     statusListeners.delete(listener);
+  };
+}
+
+// Initial sync: "pending" from engine start until the first server snapshots of
+// notebooks, folders, notes and pages are applied, a listener error, the timeout,
+// or being offline, so starting offline never blocks.
+const INITIAL_SYNC_TIMEOUT_MS = 8_000;
+const INITIAL_SYNC_COLLECTIONS = ["notebooks", "folders", "notes", "pages"];
+
+let initialSync: InitialSyncState = "pending";
+const initialSyncListeners = new Set<(state: InitialSyncState) => void>();
+let initialSyncTimer: ReturnType<typeof setTimeout> | null = null;
+const initialSyncSeen = new Set<string>();
+
+function setInitialSync(next: InitialSyncState): void {
+  if (next === "settled" && initialSyncTimer) {
+    clearTimeout(initialSyncTimer);
+    initialSyncTimer = null;
+  }
+  if (next === initialSync) return;
+  initialSync = next;
+  for (const listener of initialSyncListeners) listener(initialSync);
+}
+
+export function getInitialSyncState(): InitialSyncState {
+  return initialSync;
+}
+
+/** Subscribes to initial-sync state changes. Returns an unsubscribe function. */
+export function subscribeInitialSync(listener: (state: InitialSyncState) => void): () => void {
+  initialSyncListeners.add(listener);
+  return () => {
+    initialSyncListeners.delete(listener);
   };
 }
 
@@ -211,7 +244,11 @@ async function attemptPush(userId: string): Promise<void> {
       setStatus(isOnline() ? "syncing" : "offline");
     }
   } catch (err) {
-    console.error("[sync/engine] push failed, scheduling backoff retry", err);
+    const code = (err as { code?: string }).code;
+    console.error(
+      `[sync/engine] push failed (code: ${code ?? "none"}): ${(err as Error).message}; scheduling backoff retry`,
+      err,
+    );
     setStatus(isOnline() ? "error" : "offline");
     scheduleBackoffRetry(userId, gen);
   } finally {
@@ -230,6 +267,7 @@ let pullBackoffMs = BASE_BACKOFF_MS;
 let activePullUserId: string | null = null;
 
 function pullHooksFor(): PullHooks {
+  const gen = generation;
   // Whether the current batch had an apply error. onIdle always runs after
   // onApplyError for the same batch and would otherwise reset "error" to
   // "saved". Reset in onActivity, which runs before each batch is applied.
@@ -256,7 +294,13 @@ function pullHooksFor(): PullHooks {
       hadApplyErrorThisBatch = true;
       setStatus(isOnline() ? "error" : "offline");
     },
+    onFirstServerSnapshot: (name) => {
+      if (gen !== generation || !engineRunning) return;
+      initialSyncSeen.add(name);
+      if (INITIAL_SYNC_COLLECTIONS.every((n) => initialSyncSeen.has(n))) setInitialSync("settled");
+    },
     onListenError: (err) => {
+      setInitialSync("settled");
       // Firestore doesn't retry a fatal listen error, so resubscribe with
       // backoff.
       setStatus(isOnline() ? "error" : "offline");
@@ -312,6 +356,7 @@ function handleOnline(): void {
 }
 
 function handleOffline(): void {
+  setInitialSync("settled");
   setStatus("offline");
 }
 
@@ -346,6 +391,11 @@ export function startSyncEngine(userId: string): () => void {
   setFailures([]);
   setStatus("saved"); // fresh session, don't inherit a stale status from a prior sign-in/out cycle
 
+  initialSyncSeen.clear();
+  setInitialSync("pending");
+  if (initialSyncTimer) clearTimeout(initialSyncTimer);
+  initialSyncTimer = setTimeout(() => setInitialSync("settled"), INITIAL_SYNC_TIMEOUT_MS);
+
   startOrRestartPull(userId);
 
   pendingPushUserId = userId;
@@ -356,7 +406,10 @@ export function startSyncEngine(userId: string): () => void {
   window.addEventListener("offline", handleOffline);
   document.addEventListener("visibilitychange", handleVisibilityChange);
 
-  if (!isOnline()) setStatus("offline");
+  if (!isOnline()) {
+    setInitialSync("settled");
+    setStatus("offline");
+  }
 
   return () => {
     if (myGeneration !== generation) {
@@ -365,6 +418,7 @@ export function startSyncEngine(userId: string): () => void {
     }
 
     engineRunning = false;
+    setInitialSync("settled");
     pullUnsubscribe?.();
     pullUnsubscribe = null;
     activePullUserId = null;

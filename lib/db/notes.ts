@@ -14,6 +14,7 @@ type NoteRow = {
   content: string | null;
   canvas_data: string | null;
   order_index: number;
+  color: string | null;
   created_at: number;
   updated_at: number;
   deleted_at: number | null;
@@ -33,6 +34,7 @@ function rowToNote(row: NoteRow): Note {
     canvasData:
       row.canvas_data !== null ? (JSON.parse(row.canvas_data) as object | null) : null,
     order: row.order_index,
+    color: row.color ?? null,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
     dirty: row.dirty === 1,
@@ -117,6 +119,7 @@ export type RemoteNoteData = {
   content: object | null;
   canvasData: object | null;
   order: number;
+  color: string | null;
   createdAt: number;
   updatedAt: number;
   deletedAt: number | null;
@@ -131,8 +134,8 @@ export async function upsertNoteFromRemote(
   const db = await getDb();
   await db.execute(
     `INSERT INTO ${TABLE}
-       (id, title, type, folder_id, notebook_id, user_id, content, canvas_data, order_index, created_at, updated_at, deleted_at, dirty, synced_at)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+       (id, title, type, folder_id, notebook_id, user_id, content, canvas_data, order_index, color, created_at, updated_at, deleted_at, dirty, synced_at)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
      ON CONFLICT(id) DO UPDATE SET
        title = excluded.title,
        type = excluded.type,
@@ -142,6 +145,7 @@ export async function upsertNoteFromRemote(
        content = excluded.content,
        canvas_data = excluded.canvas_data,
        order_index = excluded.order_index,
+       color = excluded.color,
        created_at = excluded.created_at,
        updated_at = excluded.updated_at,
        deleted_at = excluded.deleted_at,
@@ -157,6 +161,7 @@ export async function upsertNoteFromRemote(
       remote.content === null ? null : JSON.stringify(remote.content),
       remote.canvasData === null ? null : JSON.stringify(remote.canvasData),
       remote.order,
+      remote.color,
       remote.createdAt,
       remote.updatedAt,
       remote.deletedAt,
@@ -179,6 +184,8 @@ export async function createNote(
   folderId: string | null = null,
   title = "Untitled",
   order = 0,
+  color: string | null = null,
+  firstPageColor: string | null = null,
 ): Promise<string> {
   const db = await getDb();
   const id = crypto.randomUUID();
@@ -188,13 +195,13 @@ export async function createNote(
   await db.execute(
     `BEGIN;
      INSERT INTO ${TABLE}
-       (id, title, type, folder_id, notebook_id, user_id, content, canvas_data, order_index, created_at, updated_at, deleted_at, dirty, synced_at)
-     VALUES ($1, $2, $3, $4, $5, $6, NULL, NULL, $7, $8, $8, NULL, 1, NULL);
+       (id, title, type, folder_id, notebook_id, user_id, content, canvas_data, order_index, color, created_at, updated_at, deleted_at, dirty, synced_at)
+     VALUES ($1, $2, $3, $4, $5, $6, NULL, NULL, $7, $10, $8, $8, NULL, 1, NULL);
      INSERT INTO pages
-       (id, note_id, title, user_id, content, canvas_data, order_index, created_at, updated_at, deleted_at, dirty, synced_at)
-     VALUES ($9, $1, 'Untitled', $6, NULL, NULL, 0, $8, $8, NULL, 1, NULL);
+       (id, note_id, title, user_id, content, canvas_data, order_index, color, created_at, updated_at, deleted_at, dirty, synced_at)
+     VALUES ($9, $1, 'Untitled', $6, NULL, NULL, 0, $11, $8, $8, NULL, 1, NULL);
      COMMIT;`,
-    [id, title, type, folderId, notebookId, userId, order, now, pageId],
+    [id, title, type, folderId, notebookId, userId, order, now, pageId, color, firstPageColor],
   );
 
   notifyDataChange("local");
@@ -204,7 +211,7 @@ export async function createNote(
 export async function updateNote(
   noteId: string,
   updates: Partial<
-    Pick<Note, "title" | "content" | "canvasData" | "folderId" | "order" | "notebookId">
+    Pick<Note, "title" | "content" | "canvasData" | "folderId" | "order" | "notebookId" | "color">
   >,
 ): Promise<void> {
   const db = await getDb();
@@ -238,6 +245,10 @@ export async function updateNote(
     setClauses.push(`notebook_id = $${i++}`);
     params.push(updates.notebookId);
   }
+  if (updates.color !== undefined) {
+    setClauses.push(`color = $${i++}`);
+    params.push(updates.color);
+  }
 
   setClauses.push(`updated_at = $${i++}`);
   params.push(now);
@@ -268,4 +279,74 @@ export async function deleteNote(noteId: string): Promise<void> {
     [now, now, noteId],
   );
   notifyDataChange("local");
+}
+
+/**
+ * Soft-deleted notes for the History tab, newest deletion first. Notes whose
+ * notebook was deleted are left out: restoring them would put them in a
+ * notebook nobody can see.
+ */
+export async function getDeletedNotes(userId: string, sinceMs: number): Promise<Note[]> {
+  const db = await getDb();
+  const rows = await db.select<NoteRow[]>(
+    `SELECT * FROM ${TABLE}
+     WHERE user_id = $1 AND deleted_at IS NOT NULL AND deleted_at >= $2
+       AND (notebook_id IS NULL OR notebook_id IN (SELECT id FROM notebooks WHERE deleted_at IS NULL))
+     ORDER BY deleted_at DESC`,
+    [userId, sinceMs],
+  );
+  return rows.map(rowToNote);
+}
+
+/**
+ * Undoes deleteNote. Pages come back only if they were deleted together with
+ * the note (same deleted_at); an earlier-deleted page stays deleted. A note
+ * whose folder was deleted too returns to the notebook root.
+ */
+export async function restoreNote(noteId: string): Promise<void> {
+  const db = await getDb();
+  const now = Date.now();
+
+  await db.execute(
+    `BEGIN;
+     UPDATE pages SET deleted_at = NULL, updated_at = $1, dirty = 1
+       WHERE note_id = $2 AND deleted_at = (SELECT deleted_at FROM ${TABLE} WHERE id = $2);
+     UPDATE ${TABLE} SET deleted_at = NULL, updated_at = $1, dirty = 1,
+       folder_id = CASE WHEN folder_id IN (SELECT id FROM folders WHERE deleted_at IS NOT NULL) THEN NULL ELSE folder_id END
+       WHERE id = $2;
+     COMMIT;`,
+    [now, noteId],
+  );
+  notifyDataChange("local");
+}
+
+/** Live, clean, previously synced note ids: the only rows reconcile may remove. */
+export async function getCleanSyncedNoteIds(userId: string): Promise<string[]> {
+  const db = await getDb();
+  const rows = await db.select<{ id: string }[]>(
+    `SELECT id FROM ${TABLE} WHERE user_id = $1 AND deleted_at IS NULL AND dirty = 0 AND synced_at IS NOT NULL`,
+    [userId],
+  );
+  return rows.map((r) => r.id);
+}
+
+/**
+ * Soft-deletes notes the server no longer has, with their clean pages at the
+ * same timestamp (so restoreNote brings them back). Never dirties a row, so
+ * nothing is pushed.
+ */
+export async function softDeleteNotesFromReconcile(noteIds: string[]): Promise<void> {
+  if (noteIds.length === 0) return;
+  const db = await getDb();
+  const now = Date.now();
+  for (const id of noteIds) {
+    await db.execute(
+      `BEGIN;
+       UPDATE pages SET deleted_at = $1 WHERE note_id = $2 AND deleted_at IS NULL AND dirty = 0;
+       UPDATE ${TABLE} SET deleted_at = $1 WHERE id = $2 AND deleted_at IS NULL AND dirty = 0;
+       COMMIT;`,
+      [now, id],
+    );
+  }
+  notifyDataChange("remote");
 }

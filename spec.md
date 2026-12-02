@@ -1,302 +1,303 @@
-# First-run and sign-in polish
+# Multi-device sync consistency, sidebar resizing and canvas tables
 
-Source: review of the sign-in and startup flow in conversation, 2026-10-23
+Source: planning.md, 2026-11-07
 
 ## Goal
 
-Make SkyLines easier for someone opening it for the first time. The first screens stop showing developer placeholder text, there's always a way to sign out, sign-in and sign-up errors say what actually went wrong, and Google sign-in is offered on sign-up too. "Forgot password?" becomes an in-app flow: the user gets a 6-digit code by email, types it into SkyLines and sets a new password there. A last task clears out code nothing uses.
+Make the app consistent when it is used on more than one computer: an open page shows edits from another device, a stale computer catches up before it acts on old data, deleted-elsewhere notes disappear, and losing versions of a conflict can be viewed and restored. Alongside, add resizable sidebars, replace the empty File ribbon tab with an Insert tab, and add spreadsheet-style tables to the canvas.
 
 ## Context
 
-- **Shape of the app.** Tauri v2 around a Next.js static export. Verification and testing follow `CLAUDE.md`. Firebase is client-only today: `firebase.json` only deploys `firestore.rules`, and there are no Cloud Functions and no Firebase Hosting. The Firebase CLI isn't installed globally; use `npx firebase-tools` in docs, and never deploy or log in from an agent.
-- **Auth plumbing.** `components/AuthProvider.tsx` (`useAuthContext()`) is the only auth state source. `components/AppShell.tsx` gates routes: `PUBLIC_ROUTES = ["/login", "/register"]`, with paths normalized for the trailing slash. Signed-in users visiting a public route are not redirected away. `lib/firebase.ts` exports `auth`, `db` and the default `app`.
-- **Sign-in screens.** `app/login/page.tsx` and `app/register/page.tsx` share a centered `max-w-sm space-y-6` card, use `Input` and `PasswordInput` (`components/ui/`), and show errors as `{error && <p className="text-sm text-destructive">{error}</p>}`. Register checks `password.length < 6` and then that the two passwords match. Login has an "or" divider before "Continue with Google", and a dev-only `DevLogin` block.
-- **Google sign-in** is `handleGoogle` in `app/login/page.tsx`. It runs a loopback OAuth flow: `google_oauth_listen` / `google_oauth_exchange` in Rust, helpers in `lib/auth/googleOAuth.ts`, including `isGoogleSignInConfigured()`. When unconfigured it currently sets an error naming the two `NEXT_PUBLIC_GOOGLE_DESKTOP_OAUTH_*` env vars.
-- **Forgot password today.** `handleForgotPassword` in `app/login/page.tsx` calls Firebase's `sendPasswordResetEmail`, which sends a link to Firebase's hosted reset page. With an empty email field it falls back to `window.prompt`.
-- **Shell layout.** `components/shell/AppLayout.tsx` renders the top bar (`components/topbar/TopBar.tsx`, which holds `AccountMenu`), the sidebar and the ribbon only when a notebook is selected. Otherwise, as on the notebook picker, it renders the page full-screen with no account menu. Sign-out exists only in `AccountMenu` and `components/sidebar/Sidebar.tsx`. Once a notebook is selected there's no UI path back to the picker.
-- **Home route** `app/page.tsx` shows the picker. When a notebook is selected and the route is `/`, it shows placeholder text: "Notebook "X" is open" and "Sidebar/note view coming in a later subtask." `AppShell`'s restore effect redirects `/` to the last note when `skylines:lastOpen:<uid>` (localStorage, `lib/lastOpen.ts`) has a `noteId`. With only a `notebookId`, it selects the notebook and stays on `/`.
-- **Creating a note.** `newNote()` in `components/sidebar/Sidebar.tsx` (~L75-97) creates a canvas note in the selected notebook and folder (falling back to `getOrCreateDefaultNotebookId`), appends it with `nextOrderValue`, and pushes `/canvas?id=<id>`.
-- **Firestore rules** (`firestore.rules`) allow client access only to `folders`, `notes`, `notebooks`, `pages` and `stickyNotes`. Any other collection is denied to clients, while the Admin SDK in Cloud Functions bypasses the rules.
+- **Shape of the app.** Tauri v2 around a Next.js static export. Verification and testing follow `CLAUDE.md`. SQL migrations in `src-tauri/src/lib.rs` are checksummed and never edited; the latest is version 8 plus any added since (check before adding one). Notes are `type: "note" | "canvas"`; every note has pages; all notes open on `/canvas` (`app/note/page.tsx` just redirects).
+- **Sync.** `lib/sync/pull.ts` (Firestore `onSnapshot` into SQLite, `decidePull` last-write-wins on `updatedAt`, dirty/conflict handling, `createGate` ordering: notebooks, folders, notes, pages), `lib/sync/push.ts`, `lib/sync/engine.ts` (status `saved | syncing | offline | error`, `startSyncEngine`), `hooks/useSyncEngine.ts` (mirrors status into `stores/appStore.ts`). `lib/db/events.ts` `notifyDataChange("local" | "remote")` is how React learns of SQLite writes; `useNotes`-style hooks refetch on it with a request-id guard.
+- **Open canvas page.** `app/canvas/page.tsx` renders `PageSidebar` (`components/sidebar/PageSidebar.tsx`) and `components/canvas/CanvasEditor.tsx`. The page list lives in the store (`pages`), loaded once and only refreshed by the user's own actions. `<Tldraw key={selectedPage.id}>` remounts per page and `handleMount` loads `page.canvasData` once. Autosave is an `editor.store.listen({source: "user", scope: "document"})` handler, debounced 800 ms, that calls `updatePage` (always sets `updated_at = now`, `dirty = 1`); a pending save is flushed on unmount. `RichTextShape` writes `lastEditedAt` on every Tiptap update.
+- **Backups.** `lib/db/syncConflicts.ts` stores the losing version of a conflict as a JSON blob in `sync_conflicts` (`table_name, row_id, losing_data, created_at`). `getSyncConflicts(table, row)` exists but has no callers and there is no restore code. For `conflict-remote-wins` the blob is the local row (has `dirty`, `syncedAt`); for `conflict-local-wins` it is the remote data (no such fields).
+- **Settings dialog.** `components/settings/SettingsDialog.tsx` has a left sidebar with tabs Appearance and History (History always listed; shows "There is nothing to restore." when empty). History uses `hooks/useDeletedNotes.ts`, `getDeletedNotes`/`restoreNote` in `lib/db/notes.ts`, and `emptyNoteHistory` in `lib/sync/cleanup.ts`, which deletes Firestore docs immediately.
+- **Layout.** `components/shell/AppLayout.tsx` places `components/sidebar/Sidebar.tsx` (`w-60`, collapsed rail `w-12`, `border-r`) then the main column with `components/ribbon/Ribbon.tsx`. `PageSidebar` (`w-52`, collapsed `w-10`, local `useState` for collapsed, no right border) is rendered by `app/canvas/page.tsx` next to the editor. No resize or panel library is installed. The window is 1200x800 with no min width. Per-device UI prefs live in small `lib/*.ts` localStorage helpers (`lib/quickAccessPrefs.ts`, `lib/lastOpen.ts`): key prefix `skylines:`, try/catch, validated parse, read after mount (static export hydration). `userSettings` is synced and wrong for per-device widths.
+- **Ribbon.** `Ribbon.tsx` hard-codes `type RibbonTab = "file" | "format" | "draw"`, default `"file"`, fixed `h-24`, one-row bodies using `FormatBtn` (tooltip plus ghost icon button), `Separator` and lucide icons (the `Table` icon is available). The File tab renders only "No actions available." Format already holds "Insert image" (file input calling `activeEditor.chain().setImage`) and "Insert link" (`requestLinkDialog`). A `useEffect` returns the canvas tool to `"rich-text"` when the effective tab is not Draw. Store: `activeCanvasEditor` (tldraw `Editor`) and `activeEditor` (Tiptap, only while a text box is edited).
+- **Custom shapes.** `components/canvas/RichTextShape.tsx` is the pattern: `BaseBoxShapeUtil` with `static type`, `static props` (tldraw validators), `static migrations` (a new prop on an existing shape needs a migration or the validator rejects stored records), `component()`, `indicator()`, module augmentation of `TLGlobalShapePropsMap`. Utils are registered in the module-level `shapeUtils` array in `CanvasEditor.tsx`. While editing it uses `useIsEditing`, `pointerEvents: "all"` plus `onPointerDownCapture={stopEventPropagation}`, and `pointerEvents: "none"` otherwise. Canvas data is the tldraw snapshot stored in `pages.canvas_data`; a snapshot that fails validation on `loadSnapshot` silently starts blank and the next autosave overwrites it, so props and migrations must be exact. `RichTextTool` (click to edit, auto-return to rich-text) is specific to `rich-text`.
+- **Undo.** TopBar undoes in the Tiptap editor when `activeEditor` is set, else the canvas. A table must not set `activeEditor`.
 
 ## Decisions
 
-- **Notebook empty state** (item 1): on `/` with a notebook open, show the notebook's name, "Pick a note in the sidebar, or create a new one." and a "New note" button. The button does exactly what the sidebar's New note does, through one shared function rather than a copy.
-- **Account menu on the picker** (item 2): when no notebook is selected, `AppLayout` also renders `AccountMenu` pinned to the top-right corner. Nothing else from the top bar is added there.
-- **Error messages** (item 3) come from one helper, `authErrorMessage(err, fallback)` in `lib/auth/errors.ts`, which maps Firebase error codes:
-  - `auth/network-request-failed`: "Can't reach the sign-in service. Check your internet connection and try again."
-  - `auth/too-many-requests`: "Too many attempts. Wait a few minutes and try again."
-  - `auth/invalid-email`: "That email address doesn't look right."
-  - `auth/weak-password`: "That password is too weak. Try a longer one."
-  - `auth/email-already-in-use`: "An account with this email already exists. Sign in instead, or use Continue with Google if you signed up that way."
-  - `auth/invalid-credential`, `auth/wrong-password`, `auth/user-not-found`: "Invalid email or password."
-  - `auth/user-disabled`: "This account has been disabled."
-  - Anything else gets the caller's fallback and is logged with `console.error`, so it reaches the log file.
-- **Login heading** (item 4): "Sign in to Skylines", with the subtitle "Use your email or Google account." The UI keeps its existing "Skylines" spelling.
-- **Google on sign-up** (item 4): register gets the same "or" divider and "Continue with Google" button as login, through one shared `components/auth/GoogleSignInButton.tsx` that owns the flow now in `handleGoogle`.
-- **Google not configured** (item 6): the button still shows, disabled, with a muted line below it: "Google sign-in isn't set up in this build." The env-var names go only to `console.warn`, never into the UI.
-- **Password reset** (item 5, user's choices):
-  - The email carries a 6-digit typeable code.
-  - It's sent by Cloud Functions (Blaze plan) through Gmail SMTP with a Gmail app password (`nodemailer`).
-  - A reset works for any account with that email. On a Google-only account it adds a password.
-- **Reset rules** (defaults chosen):
-  - Codes expire after 15 minutes, and a new request replaces the previous code.
-  - Codes can be resent after 60 seconds, at most 5 sends per email per rolling hour.
-  - 5 wrong guesses delete the code.
-  - The new password needs at least 6 characters (same as register).
-  - On success, the server revokes the account's refresh tokens (signing out other devices). The app then signs in with the new password and goes to `/`.
-- **No account enumeration**: requesting a reset for an email with no account returns the same success as a real one and sends nothing. Confirming with no stored code fails as "invalid code".
-- **Reset storage**: Firestore `passwordResets/{sha256(normalized email)}`, written only by the functions. The code is stored as a hash, never in plain text. `firestore.rules` stays unchanged, since it already denies this collection to clients.
-- **Error contract** between the functions and the app: failures are `HttpsError`s carrying `details.reason`, one of:
-  - `invalid-email`, `cooldown` (with `details.retryAfterSeconds`), `too-many-requests`
-  - `invalid-code`, `expired`, `too-many-attempts`, `weak-password`
-- **Login's "Forgot password?"** becomes a link to `/forgot-password?email=<current email field>`. `sendPasswordResetEmail` and `window.prompt` go away.
-- **Cleanup** (item 7): one task at the end reviews the whole project for unused code and removes it, including `hooks/useAuth.ts`.
-- **Hide-to-tray hint** (review item 8): not wanted.
+- **Live sync of the open page:** apply a remote edit automatically when the page is idle (row clean, newer than what the editor loaded or saved, no pending local save, nothing being edited); otherwise show a "newer version available" banner with a Reload button. Never overwrite in-progress typing.
+- **Catching up:** show an indicator and make the canvas read-only only while online and only until the first server snapshot settles, with a timeout (8 s) so starting offline never blocks. The default-page creation for a note with no pages waits for the same signal.
+- **Backups screen:** a third Settings tab, "Backups", always listed (shows "There are no backups." when empty). Notes and pages only. Shows the last 30 days, and rows older than that are deleted when the tab loads.
+- **Reconcile:** notes and pages only. Soft-delete locally (so the note appears in History) rather than hard-delete, mark the row not dirty so no push happens, never touch dirty rows.
+- **Sidebar widths:** per-device, in a localStorage helper, not synced. Collapse still wins over the stored width. Double-click the handle to reset to the default width.
+- **Tables:** a new custom tldraw shape `table`, hand-written, no new dependency. Core spreadsheet scope: typing in cells, arrow/Tab/Enter navigation, range selection, add/remove rows and columns, resizing, copy/paste to and from Excel (tab-separated text), formulas.
+- **Insert tab:** holds Table, Insert image and Insert link (the last two move out of Format). Insert is the default tab; File is removed.
+- **Ribbon tabs on non-canvas routes:** every note opens on `/canvas`, so Insert needs no route gating. Keep the existing Draw fallback logic, defaulting to Insert.
 
 ## Out of scope
 
-- **Phone numbers and SMS reset.** This is planned for a later spec. The user wants an optional phone number both on sign-up and on a new account settings screen. It needs the Blaze plan and an early task proving Firebase's reCAPTCHA works inside the Tauri window on macOS and Windows.
-- An account settings screen.
-- App Check, CAPTCHA or per-IP limits on reset requests.
-- A way back from an open notebook to the picker.
-- A hint that closing the window hides SkyLines to the tray.
-- Deploying functions or changing Firebase console settings. Those are manual steps for the user.
+- Version counters or transactional push; `serverTimestamp()` for `updatedAt`.
+- A periodic whole-database snapshot.
+- Backups for folders, notebooks, sticky notes or settings; hard-delete reconcile for folders and notebooks.
+- Merging two edits of the same page (conflicts stay last-write-wins with a backup).
+- Tables in sticky notes or the legacy text editor; searching text inside table cells; charts, multiple sheets, cell styling, merged cells, absolute references (`$A$1`).
+- Moving the bug-report or sync-failure UI.
 
 ## Tasks
 
-### T1 An open notebook shows a real empty state
+### T1 Adding a page can't fail silently or use stale order
 
 Status: done
 Depends on: none
-Tester: yes. The empty state and the note it creates are observable in the DOM and the URL.
+Tester: no, the failure needs a second device's changes to reproduce; the code changes are checked by reading
 
-- Replace the placeholder branch in `app/page.tsx` (the `selectedNotebookId && selectedNotebook` case) with the empty state from Decisions, in the same centered layout style.
-- Move the body of `newNote()` from `components/sidebar/Sidebar.tsx` into a shared hook, `hooks/useCreateNote.ts`, that returns the create function and a `creating` flag. Use it in both the sidebar and the empty state, so neither keeps its own copy.
+`handleAddPage` in `components/sidebar/PageSidebar.tsx` is `try/finally` with no `catch`, so any failure in `autoColorForNewPage` or `createPage` is an unhandled rejection and `refresh()` never runs. It also computes the new order from the store's `pages`, which can be stale after a remote pull. Add a `catch` that logs with a `[PageSidebar]` prefix and shows no crash, and compute the order from a fresh `getPages` read. Do the same fresh read in the other place that calls `nextOrderValue` for pages (page paste/drop in the same file and `lib/clipboard/sidebarClipboard.ts`) only if it uses the store list.
 
-Files: `app/page.tsx`, `components/sidebar/Sidebar.tsx`, new `hooks/useCreateNote.ts`
+Files: `components/sidebar/PageSidebar.tsx`, `lib/clipboard/sidebarClipboard.ts` (expected, not exhaustive)
 
 Acceptance:
-- The strings "is open" and "coming in a later subtask" no longer appear in `app/page.tsx`.
-- With a notebook open on `/`, the main area shows the notebook name, the hint line and a "New note" button.
-- Clicking "New note" creates a canvas note in the open notebook (and selected folder, if any), placed after its siblings, and navigates to `/canvas?id=<new id>`. The button is disabled while creating.
-- The sidebar's New note behaves as before and uses the same hook.
+- `handleAddPage` has a `catch` that logs the error and does not rethrow; the sidebar refreshes in `finally`.
+- The new page's order is derived from a `getPages` call made inside the handler, not from the store list.
+- `npx tsc --noEmit` passes.
 
 Test steps:
-1. Signed in as `dev@skylines.local`. Save the current value of localStorage `skylines:lastOpen:<uid>`, then set it to `{"notebookId":"<an existing notebook id>","folderId":null,"noteId":null}` and reload the main window.
-2. The top bar and sidebar are visible and the main area shows the notebook name, the hint and "New note". No placeholder text appears.
-3. Click "New note". The URL becomes `/canvas?id=…` and the new note appears in the sidebar.
-4. The sidebar's New note still creates and opens a note.
-5. Delete both notes you created and restore the saved lastOpen value.
+1. Manual: with the same note open on two devices, change the note's pages on device A, then add a page on device B. The page is added at the end, nothing crashes, and any error appears in the console log.
 
-### T2 The account menu shows on the notebook picker
+### T2 Opening a page without editing never changes it
 
 Status: done
 Depends on: none
-Tester: yes. The menu and its contents are visible in the DOM. The tester must not click Sign out.
+Tester: yes, observable by reading the page row's `updated_at` before and after
 
-- In `components/shell/AppLayout.tsx`, when no notebook is selected and a user is signed in, render `AccountMenu` in a fixed top-right container alongside `children`. Keep the existing full layout unchanged when a notebook is selected.
-- Check the comment in `AccountMenu` about where it mounts, and update it if it's no longer accurate.
+Autosave in `CanvasEditor.tsx` writes on every user-sourced document change and on unmount, with no comparison, so a stale snapshot can later win over another device's edit. Keep a ref with the serialized snapshot last loaded or saved (set right after `loadSnapshot` in `handleMount` and after every successful `updatePage`). Before the debounced save and before the unmount flush, serialize `editor.getSnapshot()` and skip `updatePage` when it equals the ref. Do not change the existing migration saves (they already only run when something changed).
 
-Files: `components/shell/AppLayout.tsx`, possibly `components/topbar/AccountMenu.tsx` (comment only)
+Files: `components/canvas/CanvasEditor.tsx`
 
 Acceptance:
-- On the picker (signed in, no notebook selected), the account menu button is visible in the top-right corner. Opening it shows the signed-in email and a "Sign out" item.
-- Public routes and pop-out windows (`/sticky`, `/image-editor`) don't render it, because `AppLayout` isn't used there.
-- With a notebook open, there is exactly one account menu (the top bar's).
+- Opening a page and navigating away or switching pages without editing leaves `pages.updated_at` and `dirty` unchanged.
+- A real edit (typing in a text box, moving a shape) still saves within about a second and sets `dirty = 1`.
+- A pending edit is still flushed when leaving the page.
+- `npx tsc --noEmit` and `npm run build` pass.
 
 Test steps:
-1. Signed in as `dev@skylines.local`. Save localStorage `skylines:lastOpen:<uid>`, remove it, and reload. The notebook picker shows.
-2. The account menu button is in the top-right corner. Open it: it shows `dev@skylines.local` and a "Sign out" item. Don't click Sign out. Close the menu.
-3. Open a notebook from the picker. Exactly one account menu exists (in the top bar).
-4. Restore the saved lastOpen value and reload.
+1. Signed in as the test account, create a note, open it, type a few words, wait 2 seconds. Read its page row's `updated_at` (for example through the SQL plugin from `webview_execute_js`).
+2. Switch to another note and back without touching the canvas. Read `updated_at` again: it is unchanged.
+3. Type one more character, wait 2 seconds: `updated_at` is larger and the text is saved.
+4. Delete the note you created.
 
-### T3 Sign-in and sign-up errors say what went wrong
+### T3 An open page shows edits from other devices
+
+Status: done
+Depends on: T2
+Tester: yes, remote edits can be simulated by writing the page row with `origin "remote"`-style update or by a second app window; the tester says which it used
+
+Today nothing refetches pages: the store's `pages` and the live editor go stale when a remote pull changes them. In `app/canvas/page.tsx` or `CanvasEditor.tsx`, subscribe with `subscribeDataChange`, debounce, and refetch the current note's pages with a request-id guard (as `useNotes` does). Update the store `pages` (sidebar list, titles, order; if the selected page was deleted remotely, select the first remaining page). For the selected page, apply the remote content to the live editor only when all hold: the refetched row is not dirty, its `updatedAt` is greater than the last value the editor loaded or saved (track in a ref beside T2's snapshot ref), no autosave is pending, `editor.getEditingShapeId()` is null and no Tiptap editor has focus. Apply with `editor.loadSnapshot` and make sure that does not trigger autosave or `updatePage`, and update the T2 ref. When the conditions don't hold, show a banner above the canvas, "A newer version of this page is available", with a Reload button that loads it (and a dismiss). Re-evaluate when the editing state ends so a deferred update can apply. The title input resyncs from the refetched row when it is not focused.
+
+Files: `app/canvas/page.tsx`, `components/canvas/CanvasEditor.tsx`, `components/sidebar/PageSidebar.tsx`, `stores/appStore.ts` (expected, not exhaustive)
+
+Acceptance:
+- With a page open and idle, a remote change to that page's canvas appears without leaving the page, within about two seconds of the pull.
+- While a text box is being edited or a local save is pending, a remote change does not alter the canvas; the banner appears and Reload applies it.
+- Applying a remote snapshot never writes `updated_at` or sets `dirty` on the page.
+- Pages added or deleted remotely appear in or leave the page sidebar without a manual action.
+- Switching pages and reopening notes still works; `npx tsc --noEmit` and `npm run build` pass.
+
+Test steps:
+1. Create a note with text "alpha" in a text box; leave it open and idle.
+2. Change the page's stored canvas data to a version with "beta" through the SQL plugin as a remote write (clean row, newer `updated_at`, then notify as remote), or edit it from a second window. The open canvas shows "beta" without navigation.
+3. Click into the text box to start editing, repeat the remote change: the canvas keeps what you typed, the banner appears, Reload shows the remote text.
+4. Confirm the page row's `dirty` is 0 after the idle apply.
+5. Delete the note you created.
+
+### T4 Catching-up state after launch
 
 Status: done
 Depends on: none
-Tester: no. The new messages need a signed-out app, an offline network or rate limiting, which the tester can't create safely.
+Tester: no, needs a real second device's data and network conditions; the logic is checked by reading and by the build
 
-- Add `lib/auth/errors.ts` with `authErrorMessage(err: unknown, fallback: string): string`, mapping the codes listed in Decisions. Use `FirebaseError` from `firebase/app`.
-- Use it in `handleEmail` on login (fallback "Sign-in failed. Please try again.") and in `handleSubmit` on register (fallback "Registration failed. Please try again."), replacing the hard-coded message and the `msg.includes` check.
-- Keep the length and match checks on register as they are.
+The pull's first snapshot isn't distinguished from a cache-only or partial one and nothing exposes it, so a stale device acts on old data and `CanvasEditor` can create a duplicate default page for a note whose pages haven't arrived. In `lib/sync/pull.ts` record when the first snapshot of notebooks, folders, notes and pages has been applied and came from the server (`snapshot.metadata.fromCache === false`); expose an initial-sync state (`pending | settled`) from `lib/sync/engine.ts` with a subscribe function and mirror it into the store in `hooks/useSyncEngine.ts`, resetting it on sign-out or restart. It settles after all four first snapshots, or on a listener error, or after 8 seconds, or immediately while offline. While `pending` and online: the account-menu label in `components/topbar/AccountMenu.tsx` reads "Catching up..." and the canvas is read-only (`editor.updateInstanceState({ isReadonly: true })`, restored on settle and on unmount). `CanvasEditor`'s "note has no pages, create a default page" step waits for `settled` first and re-reads `getPages` before creating.
 
-Files: new `lib/auth/errors.ts`, `app/login/page.tsx`, `app/register/page.tsx`
+Files: `lib/sync/pull.ts`, `lib/sync/engine.ts`, `hooks/useSyncEngine.ts`, `stores/appStore.ts`, `components/topbar/AccountMenu.tsx`, `components/canvas/CanvasEditor.tsx`
 
 Acceptance:
-- Login no longer shows "Invalid email or password." for network or rate-limit failures; each code in Decisions maps to its message.
-- Register maps `email-already-in-use`, `invalid-email`, `weak-password`, network and rate-limit errors to their messages.
-- Unmapped errors show the fallback and are logged with `console.error`.
+- The store exposes an initial-sync state that is `pending` after `startSyncEngine` and `settled` after the four first server snapshots, a listener error, 8 seconds, or when offline.
+- The canvas is never left read-only after `settled`, after unmount, or when the app starts offline.
+- The default page is not created for a note while `pending`; after `settled` it is created only if `getPages` is still empty.
+- `npx tsc --noEmit`, `npm run build` pass.
 
-Test steps (manual):
-1. Signed out, turn off Wi-Fi and sign in. "Can't reach the sign-in service…" shows.
-2. Sign in with a wrong password. "Invalid email or password." shows.
-3. Sign up with an email that already has an account. The "already exists" message shows.
+Test steps:
+1. Manual: sign in on a second computer that has stale data and launch. The account menu briefly shows "Catching up...", then "Synced"; the canvas accepts edits afterwards.
+2. Manual: launch with the network off. The app is editable immediately and shows "Offline".
 
-### T4 Google sign-in on sign-up, and a clear note when it isn't set up
+### T5 Backups tab to view and restore losing versions
 
 Status: done
 Depends on: none
-Tester: yes. Both pages render while signed in, so headings and button state can be checked without clicking Google.
+Tester: yes, conflicts can be seeded by inserting rows into `sync_conflicts` for a note the tester created
 
-- Move `handleGoogle` and its button from `app/login/page.tsx` into `components/auth/GoogleSignInButton.tsx`. Its props are `disabled`, `onBusyChange(busy)` and `onError(message)`. On success it does `router.replace("/")`, as today. Keep its comments about the system browser and the 5-minute limit.
-- Use the component on login (unchanged behaviour) and on register, below the form, behind the same "or" divider markup as login.
-- When `isGoogleSignInConfigured()` is false, render the button disabled, with the muted note from Decisions, and `console.warn` the missing env-var names once.
-- Change the login heading and subtitle as in Decisions.
+Add a "Backups" tab to `SettingsDialog.tsx`, always listed after History. In `lib/db/syncConflicts.ts` add a function listing conflicts for `notes` and `pages` from the last 30 days newest first, keeping only those whose parsed `losing_data.userId` matches the signed-in user, and a function deleting rows older than 30 days (call it when the tab loads). Add a hook beside `useDeletedNotes` that loads and refreshes them. Each row shows the item's title (or "Untitled"), "Note" or "Page", and when the conflict was recorded, with a Restore button. Restore: if the target row is missing or deleted, show "The original no longer exists" and do nothing; otherwise first record the current version of the target as a new backup (so a mistaken restore can be undone), then apply the losing version as an ordinary edit through `updateNote` (title, content, canvasData) or `updatePage` (title, canvasData), which sets a fresh `updatedAt` and `dirty`. The two stored shapes differ (local row vs remote data); read only the fields both have. The tab shows "There are no backups." when empty. Use a bordered, scrolling box like History.
 
-Files: new `components/auth/GoogleSignInButton.tsx`, `app/login/page.tsx`, `app/register/page.tsx`
+Files: `components/settings/SettingsDialog.tsx`, `lib/db/syncConflicts.ts`, `hooks/useSyncConflicts.ts` (new)
 
 Acceptance:
-- Login and register both show "Continue with Google". Only one copy of the Google flow exists in the codebase.
-- While Google sign-in runs, the other buttons on that page are disabled and the button reads "Waiting for browser…", as login does today.
-- Unconfigured builds show the disabled button and "Google sign-in isn't set up in this build.". No UI text mentions env-var names.
-- The login heading is "Sign in to Skylines". "Welcome back" no longer appears.
+- The Settings sidebar lists Appearance, History and Backups; Backups always appears.
+- With no conflicts the tab says "There are no backups."
+- A seeded conflict row for the user's note appears with its title and a Restore button; rows for other users or older than 30 days do not.
+- Restore applies the old title/content, creates a new backup of what it replaced, sets the target dirty with a newer `updated_at`, and the list refreshes.
+- `npx tsc --noEmit` and `npm run build` pass.
 
 Test steps:
-1. Navigate the main window to `/login`. The heading is "Sign in to Skylines" and "Continue with Google" is enabled (`.env.local` has both Google vars). Don't click it.
-2. Navigate to `/register`. An "or" divider and an enabled "Continue with Google" button show below the form.
-3. Navigate back to `/`.
-4. Manual: from sign-up, Continue with Google with a new Google account creates the account and lands on `/`.
+1. Create a note titled "Backup test", edit it. Insert a `sync_conflicts` row for that note with `losing_data` holding an older title "Old title" and the note's user id.
+2. Open Settings, Backups: a row for "Old title" appears. Click Restore: the note's title becomes "Old title" and a second row appears holding "Backup test".
+3. Delete the seeded rows and the note.
 
-### T5 Server side of the 6-digit password reset
+### T6 Notes deleted on another device don't linger as zombies
+
+Status: done
+Depends on: T4
+Tester: no, it needs a Firestore document removed from outside the app
+
+"Empty history" removes the Firestore doc immediately and pull ignores "removed" events, so a device that never pulled the deletion keeps the note forever. After the initial sync has settled from a server snapshot (T4), compare the id sets: for `notes` and `pages`, any local row for this user with `deleted_at IS NULL`, `dirty = 0` and `synced_at` not null whose id is absent from the server's first snapshot is soft-deleted locally (`deleted_at = now`, `dirty = 0`, so nothing is pushed and the note shows in History; its pages with it). Run once per engine start. Guardrails: do nothing if the snapshot was from cache, if the server returned no documents for the collection while local clean rows exist, if any first-snapshot apply errored, or if it would affect more than 5 rows and more than half of the user's clean local rows in that collection; log the skip with a `[sync/reconcile]` prefix. Never touch dirty rows or rows with `synced_at` null.
+
+Files: `lib/sync/pull.ts` or a new `lib/sync/reconcile.ts`, `lib/db/notes.ts`, `lib/db/pages.ts` (expected, not exhaustive)
+
+Acceptance:
+- A clean, synced local note missing from the server's first snapshot becomes soft-deleted and appears in History; a dirty or never-synced note does not.
+- No reconcile happens when the first snapshot is from cache, empty with local data present, or after an apply error; each logs why.
+- No Firestore write happens during reconcile.
+- `npx tsc --noEmit`, `npm run build` pass.
+
+Test steps:
+1. Manual: on computer A and B, sync a note. On B, quit the app. On A delete the note and use Empty history. Relaunch B: the note is gone from the sidebar and appears under History.
+
+### T7 Resizable sidebars
 
 Status: done
 Depends on: none
-Tester: no. Nothing runs until the user deploys the functions.
+Tester: yes, the drag can be simulated with pointer events on the handle; native window drag is not involved
 
-- **Package.** Create a `functions/` package in TypeScript:
-  - Dependencies: `firebase-functions` (v2 API), `firebase-admin`, `nodemailer` and `@types/nodemailer`.
-  - `engines.node` is a runtime Cloud Functions supports (22), and the build outputs to `functions/lib`.
-- **Firebase config.** Add a `functions` entry to `firebase.json` (`source: "functions"`, with a predeploy build).
-- **Git and type checking.** Add `functions/lib` and `functions/node_modules` to `.gitignore`. Exclude `functions` from the root `tsconfig.json`, so `npx tsc --noEmit` and `npm run build` don't type-check it.
-- **Pure helpers** in `functions/src/resetCode.ts`:
-  - email normalization (trim and lowercase)
-  - the doc id, `sha256(email)`
-  - code generation with `crypto.randomInt`, zero-padded to 6 digits
-  - code hashing
-  - the cooldown and hourly-limit decision
+Add a vertical drag handle on the right edge of the note sidebar and of the page sidebar. Create a reusable resize handle component (pointer events with `setPointerCapture` on the handle, listeners cleaned up on `pointerup`, `pointercancel`, `lostpointercapture` and window blur; `col-resize` cursor and no text selection while dragging; never HTML5 draggable). Widths clamp to note sidebar 180 to 480 and page sidebar 140 to 360, and also so the main column keeps at least 400 px given the other sidebar. Store them in a new `lib/sidebarWidths.ts` following `lib/quickAccessPrefs.ts` (key `skylines:sidebarWidths`, validated parse, read after mount to avoid a hydration mismatch, written on drag end). Replace the fixed `w-60` and `w-52` with the stored widths only when expanded; collapsed rails keep `w-12` and `w-10` and expanding restores the stored width. Double-clicking a handle resets that sidebar to its default. The page sidebar needs its own right border so its handle is visible. Ensure long names still truncate (`min-w-0`) and the sidebar drag-and-drop targets still work.
 
-  Add a small `node:test` file for them, run by `npm test` in `functions/`.
-- **Callables** in `functions/src/index.ts`, built with `onCall` and secrets `defineSecret("GMAIL_USER")` and `defineSecret("GMAIL_APP_PASSWORD")`:
-  - `requestPasswordReset({ email })`
-    - Validates the email (`invalid-email`).
-    - Applies the cooldown and hourly limit (`cooldown` with `retryAfterSeconds`, or `too-many-requests`).
-    - Looks up the user with `getAuth().getUserByEmail`. With no user, it returns `{ ok: true }` without sending.
-    - Otherwise it stores the hashed code, expiry, attempt count and send times in `passwordResets/{docId}`, then emails the code through nodemailer with Gmail SMTP. The subject is "Your Skylines password reset code", and the body gives the code, says it expires in 15 minutes, and says to ignore the email if the user didn't ask for it.
-  - `confirmPasswordReset({ email, code, newPassword })`
-    - Runs in a Firestore transaction.
-    - A missing doc gives `invalid-code`. A past expiry gives `expired`.
-    - A wrong code increments the attempts and gives `invalid-code`, or deletes the doc and gives `too-many-attempts` at 5.
-    - A password shorter than 6 characters gives `weak-password`.
-    - On success it runs `updateUser(uid, { password })` and `revokeRefreshTokens(uid)`, deletes the doc and returns `{ ok: true }`.
-  - All errors are `HttpsError` with `details.reason`, as in Decisions.
-- **Docs.** Add a "Password reset email" section to `README.md` with the manual setup:
-  1. Upgrade the project to Blaze.
-  2. Create a Gmail app password (needs 2-Step Verification).
-  3. Run `npx firebase-tools login`.
-  4. Set both secrets with `npx firebase-tools functions:secrets:set …`.
-  5. Deploy with `npx firebase-tools deploy --only functions --project <project id>`.
-- **CLAUDE.md.** Add `(cd functions && npm run build && npm test)` to `## Verification`. Add a Gotcha that functions are deployed manually by the user and that agents must never deploy.
-
-Files: new `functions/package.json`, `functions/tsconfig.json`, `functions/src/index.ts`, `functions/src/resetCode.ts`, `functions/src/resetCode.test.ts`; `firebase.json`, `.gitignore`, `tsconfig.json`, `README.md`, `CLAUDE.md`
+Files: `components/sidebar/Sidebar.tsx`, `components/sidebar/PageSidebar.tsx`, `components/sidebar/ResizeHandle.tsx` (new), `lib/sidebarWidths.ts` (new)
 
 Acceptance:
-- `(cd functions && npm install && npm run build && npm test)` exits 0, and the root verification commands still pass.
-- The code is never stored or logged in plain text. A new request replaces the old code. The expiry, cooldown, hourly-limit and attempt rules match Decisions.
-- A reset request for an unknown email returns `{ ok: true }` and sends nothing. Confirming with no stored code returns `invalid-code`.
-- `firestore.rules` is unchanged.
-- The README lists every manual setup step, and nothing in the task runs `firebase login` or a deploy.
-
-Test steps (manual, after the user deploys):
-1. Request a reset for your real email. An email with a 6-digit code arrives.
-2. Request again within 60 seconds. The call fails with reason `cooldown`.
-
-### T6 Forgot-password screens in the app
-
-Status: done
-Depends on: T3, T5
-Tester: yes. The screens, validation and the unknown-email path are observable. Reading a real code from an inbox is manual.
-
-- Export `functions = getFunctions(app)` from `lib/firebase.ts`. Add `/forgot-password` to `PUBLIC_ROUTES` in `components/AppShell.tsx`.
-- New `app/forgot-password/page.tsx`, in the same card layout as login:
-  - **Step 1, "Reset your password".** An email field (prefilled from `?email=`), a "Send code" button and a "Back to sign in" link. It calls `requestPasswordReset` through `httpsCallable`.
-  - **Step 2.** The line "If an account exists for <email>, we've emailed a 6-digit code. It expires in 15 minutes." Then:
-    - A code field (`inputMode="numeric"`, `autoComplete="one-time-code"`, keeps digits only, max 6, so a pasted "123 456" works).
-    - "New password" and "Confirm password" `PasswordInput`s (`new-password`), checked like register: length first, then match.
-    - A "Reset password" button.
-    - "Resend code", disabled with a "Resend code in Ns" countdown for 60 seconds after each send, or for `retryAfterSeconds` on `cooldown`.
-    - "Use a different email" (back to step 1).
-- **On success**, run `signInWithEmailAndPassword` with the new password, then `router.replace("/")`. If that sign-in fails, go to `/login`.
-- **Error messages by reason:**
-  - `invalid-code`: "That code isn't right."
-  - `expired`: "That code has expired. Send a new one."
-  - `too-many-attempts`: "Too many wrong codes. Send a new one."
-  - `cooldown`: wait message using the seconds
-  - `too-many-requests`: "Too many codes requested. Try again in an hour."
-  - `invalid-email`: "That email address doesn't look right."
-  - `weak-password`: "Password must be at least 6 characters."
-  - Anything else, including the functions not being deployed: "Couldn't reach the password reset service. Try again later." Use `authErrorMessage` for network errors.
-- **In `app/login/page.tsx`**, replace the "Forgot password?" button with the link from Decisions, and remove `handleForgotPassword`, `resetMessage`, `resetLoading`, `sendPasswordResetEmail` and `window.prompt`.
-
-Files: new `app/forgot-password/page.tsx`, `lib/firebase.ts`, `components/AppShell.tsx`, `app/login/page.tsx`
-
-Acceptance:
-- "Forgot password?" on login opens `/forgot-password` with the typed email prefilled. The page works signed out.
-- Step 2 can't submit with a code that isn't 6 digits, a short password or mismatched passwords, and these checks make no server call.
-- Resend is disabled during its countdown and re-enables afterwards.
-- A successful reset signs the user in with the new password and lands on `/`.
-- `app/login/page.tsx` no longer references `sendPasswordResetEmail` or `window.prompt`.
+- Dragging either handle changes that sidebar's width live, within the clamps, and the width is the same after a reload.
+- Double-click resets to 240 px (note) or 208 px (page).
+- Collapsing and expanding keeps the stored width; the collapsed rails do not change.
+- Sidebar items can still be dragged and dropped; the ribbon and canvas fill the remaining space.
+- `npx tsc --noEmit` and `npm run build` pass.
 
 Test steps:
-1. Navigate the main window to `/login`, type `nobody-reset-test@example.com` and click "Forgot password?". `/forgot-password` shows with that email filled in.
-2. Click "Send code".
-   - If the functions are deployed, step 2 shows the "If an account exists…" line and Resend shows a countdown.
-   - If they aren't deployed, "Couldn't reach the password reset service…" shows. Stop here and report it.
-3. Type `12a3` in the code field. Only `123` remains. Enter `123456`, password `abcdef` and confirm `abcdeg`, then submit. "Passwords don't match." shows and no request is sent.
-4. Make both passwords `abcdef` and submit. "That code isn't right." shows (no code exists for that email).
-5. "Use a different email" returns to step 1. Navigate back to `/`.
-6. Manual: signed out, reset your real account's password with the emailed code. You end up signed in on `/`, and the new password works on login.
+1. Open a canvas note. Dispatch pointerdown, pointermove, pointerup on the note sidebar handle moving 100 px right; the sidebar's computed width grows by about 100 px. Drag far past the limits: it stops at 480 (and never squeezes the main area below 400).
+2. Reload (`location.reload()`), re-enter the note: the widths persist.
+3. Double-click each handle: widths return to 240 and 208.
+4. Collapse and expand each sidebar: expanded width is the stored one.
+5. Manual: judge that the handles feel right with a mouse.
 
-### T7 Remove code nothing uses
+### T8 Insert ribbon tab replaces File
 
 Status: done
-Depends on: T1, T2, T3, T4, T5, T6
-Tester: yes, as a smoke test. The app still starts, opens notebooks, notes and sticky notes, and the sign-in pages render.
+Depends on: none
+Tester: yes, tab contents and state are DOM-observable
 
-- **What to look for.** Review the whole project (`app/`, `components/`, `lib/`, `hooks/`, `stores/`, `types/`, `src-tauri/`, `functions/`) for code nothing uses, and remove it:
-  - unused files, exports, components and hooks (known: `hooks/useAuth.ts`, a duplicate of `AuthProvider`)
-  - npm and Cargo dependencies nothing imports
-  - Tauri plugins and capability permissions nothing calls
-  - commented-out code
-- **Deep-link plugin.** The `skylines://` deep-link plugin is believed unused (`@tauri-apps/plugin-deep-link`, `tauri-plugin-deep-link`, its `tauri.conf.json` config). Remove it only after confirming nothing reads deep links, including features of `tauri-plugin-single-instance`.
-- **Tools.** One-off tools such as `npx knip` are fine; don't add them to `package.json`.
-- **Never remove:**
-  - existing SQL migrations
-  - capability files for window labels
-  - Tauri commands invoked by string from the frontend
-  - `scripts/`
-  - `DevLogin`
-  - anything reached only through dynamic strings
-- **Handover.** List every removal with its reason.
+In `components/ribbon/Ribbon.tsx` remove the `file` tab and its "No actions available." body, add `insert` to `RibbonTab`, make it the first tab and the default, and update the fallback logic (a selected Draw tab off the canvas falls back to Insert). The Insert body is one row built from the existing `FormatBtn` and `Separator`: "Insert image" and "Insert link" (move the existing buttons and their handlers out of the Format tab unchanged, so Format is formatting only) and a "Table" button (lucide `Table` icon) whose handler is a placeholder until T9 wires it (disabled with a tooltip "Open a canvas page" when `activeCanvasEditor` is null). Keep the Sticky notes button and the `useEffect` that returns the tool to rich-text when the tab is not Draw.
 
-Files: across the project; lockfiles update with dependency removals
+Files: `components/ribbon/Ribbon.tsx`
 
 Acceptance:
-- `hooks/useAuth.ts` is gone, and every removed item is listed in the handover with why it was unused.
-- All verification commands, including the functions build and test, pass.
-- No user-visible behaviour changes.
+- The ribbon tabs read Insert, Format, Draw (Draw only on the canvas route); there is no File tab.
+- Insert is selected on first render and holds Insert image, Insert link and Table; the Format tab no longer has the image and link buttons.
+- Insert image and Insert link behave as before.
+- `npx tsc --noEmit` and `npm run build` pass.
 
 Test steps:
-1. Reload the main window. The app starts signed in as `dev@skylines.local`, and opening a notebook and a note works.
-2. Open an existing sticky note window and close it again.
-3. Navigate to `/login`, `/register` and `/forgot-password`. Each renders. Navigate back to `/`.
+1. Open a canvas note. The first tab is Insert and is selected; there is no File tab.
+2. Click Format: no image or link buttons. Click Insert: image, link and Table buttons show.
+3. Click a text box, then Insert link: the link dialog opens as before.
+
+### T9 Insert a table onto the canvas
+
+Status: done
+Depends on: T8
+Tester: yes, shape creation and cell contents are observable through the editor and DOM
+
+Add `components/canvas/TableShape.tsx` modeled on `RichTextShape.tsx`: a `TableShapeUtil extends BaseBoxShapeUtil` with `static type = "table"`, props `w`, `h`, `colWidths: number[]`, `rowHeights: number[]` and `cells: Record<string, string>` (keys like `"A1"`, values the typed text including a leading `=` for formulas), validators from tldraw's `T`, a versioned migration sequence (even if empty, to match the pattern), module augmentation of `TLGlobalShapePropsMap`, `canEdit() { true }`, an `indicator()`, and a default of 4 columns by 5 rows (column widths 100, row heights 28) with a header row of column letters and row numbers drawn as non-editable gutters. Register it in `shapeUtils` in `CanvasEditor.tsx`. The component renders a grid inside `HTMLContainer`; double-click or typing on a selected cell edits it with a plain input, Enter commits and moves down, Tab commits and moves right, Escape cancels, and commits go through `editor.updateShape` (so tldraw history undoes them, and `activeEditor` is never set). The shape follows the same pointer-events gate as rich-text (cells interactive only when editing the shape; otherwise tldraw selects and drags the whole shape) with capture-phase stopping of pointer and key events so typing, Delete and arrows don't trigger tldraw shortcuts. Wire the Insert tab's Table button to create the shape at the viewport center, select it and set it as the editing shape. Check `RichTextTool`'s `PointingShape.onPointerUp`, which calls `setEditingShape` for any editable shape, behaves for a table, and that the Draw tab effect doesn't interfere. Handle a table in `lib/references/resolve.ts` labeling and any other `type === "rich-text"` checks only to the extent they would throw on a `table` shape.
+
+Files: `components/canvas/TableShape.tsx` (new), `components/canvas/CanvasEditor.tsx`, `components/ribbon/Ribbon.tsx`, `lib/references/resolve.ts`
+
+Acceptance:
+- Insert, Table creates a 4x5 table in the middle of the visible canvas and selects it.
+- Cells can be edited with Enter, Tab and Escape behaving as described; the values survive saving, switching pages and reloading the app.
+- A stored table record loads without a validation error (the canvas does not blank); undo reverts a cell edit.
+- Typing in a cell does not move the shape or trigger tldraw shortcuts.
+- `npx tsc --noEmit` and `npm run build` pass.
+
+Test steps:
+1. Open a canvas note, click Insert, Table: a table appears with column letters and row numbers.
+2. Double-click cell A1, type "hello", press Enter, then Tab in B1 and type "x", Enter. A1 reads "hello" and B1 "x".
+3. Switch to another page and back, then `location.reload()` and re-enter: the values are still there.
+4. Press undo: the last cell edit is reverted.
+5. Delete the note you created.
+
+### T10 Table rows, columns, resizing, selection and clipboard
+
+Status: done
+Depends on: T9
+Tester: yes, grid state and sizes are observable; clipboard events can be dispatched as in CLAUDE.md
+
+Extend the table: selecting a cell highlights it and arrow keys move the selection; shift-click or shift-arrow selects a rectangular range; a right-click context menu on a cell (or small buttons in the gutters) offers Insert row above/below, Insert column left/right, Delete row, Delete column (at least one row and column always remain), Clear cells; deleting or inserting rows and columns remaps `cells` keys, `colWidths` and `rowHeights` and keeps the shape's `w` and `h` in step. Drag the border of a column letter or row number gutter to resize that column or row (pointer capture, minimum 40 px wide and 20 px tall) and update `w`/`h`. Copy (Ctrl/Cmd+C) of a selection puts tab-separated text with newline-separated rows on the clipboard, cut clears it, and paste fills from the selected cell (growing the grid if the pasted block overhangs); pasting tab-separated text copied from Excel works. Delete clears the selected range. Handle the paste event on the table's DOM with the clipboard data, like the ProseMirror paste note in `CLAUDE.md`.
+
+Files: `components/canvas/TableShape.tsx`
+
+Acceptance:
+- Arrow keys and shift-extension select single cells and rectangles; Delete clears them.
+- Each row/column operation produces the expected grid, keeps the contents of the remaining cells in the right place, and never deletes the last row or column.
+- Resizing a column or row by dragging its gutter border changes `colWidths`/`rowHeights`, respects the minimums and persists.
+- Copy produces TSV; pasting two rows of tab-separated text into B2 fills B2:C3 and grows the grid when needed.
+- `npx tsc --noEmit` and `npm run build` pass.
+
+Test steps:
+1. Insert a table; type 1, 2, 3 down column A. Select A1:A3 with shift-click; dispatch a copy event and read the clipboard data: "1\n2\n3".
+2. Use the context menu: Insert column right of A; the old column B contents move to C. Delete the new column: back to the original.
+3. Dispatch a paste event with "a\tb\nc\td" on B2: B2=a, C2=b, B3=c, C3=d.
+4. Drag the gutter border between A and B 60 px right: column A is 160 wide (stored `colWidths[0]`).
+5. Delete the note you created.
+
+### T11 Table formulas
+
+Status: done
+Depends on: T10
+Tester: yes, computed text is observable in the DOM
+
+Add a pure-TypeScript formula engine in `lib/tables/formula.ts`: a cell whose stored text starts with `=` is evaluated for display, with the raw text shown while editing. Support numbers, `+ - * /`, parentheses, unary minus, cell references (`A1`), ranges (`A1:B3`) and the functions SUM, AVERAGE, MIN, MAX, COUNT; references resolve recursively with cycle detection. Blank cells count as 0 in arithmetic and are skipped in ranges, text cells are 0 (and skipped in ranges). Errors display as `#ERROR!` (syntax), `#REF!` (outside the grid), `#DIV/0!`, `#CYCLE!`. Evaluate at render only and never store results. When rows or columns are inserted or deleted (T10), rewrite references in stored formulas so they keep pointing at the same cells (a reference to a deleted row or column becomes `#REF!`). Numeric results display without trailing noise (round to 10 decimal places). Add a small unit-style check of the engine that can run in the build (a script under `scripts/` invoked with `node`, or a test run by the functions suite if easier) and report its result.
+
+Also make the table click like a spreadsheet (added from T9 feedback). A single click on a cell selects that cell immediately, even when the table isn't selected or being edited. The whole table moves by a small drag bar along its top edge, like the text box's, rather than by dragging the grid or the corner cell. Clicking a column letter or row number selects that whole column or row, and shift-click extends across headers. Dragging a selected column or row header moves it to a new position, remapping `cells` and `colWidths`/`rowHeights` and rewriting formula references the same way as insert/delete. Also (T11 feedback): pressing a cell and dragging across others selects the rectangle between them, like shift-click; and small "+" buttons at the table's right and bottom edges append a column or row, with the cell context menu's insert and delete items working on a real mouse click. Ctrl+click (Cmd+click on macOS) on column letters or row numbers adds or removes that column or row from the selection, so several non-adjacent columns or rows can be selected; Delete clears them all, Delete row/column removes them all, copy puts the selected lines on the clipboard in order, and header drag-move stays limited to one contiguous block.
+
+Files: `lib/tables/formula.ts` (new), `components/canvas/TableShape.tsx`
+
+Acceptance:
+- `=1+2*3` shows 7; `=SUM(A1:A3)` with 1, 2, 3 above shows 6; `=AVERAGE(A1:A3)` 2; MIN, MAX and COUNT work.
+- `=A1/0` shows `#DIV/0!`; a self-referencing cell shows `#CYCLE!`; `=A99` beyond the grid shows `#REF!`; `=1+` shows `#ERROR!`.
+- Editing a referenced cell updates dependents; the stored cell text is the formula, not the result.
+- Inserting a row above row 1 changes `=A1` to `=A2` in the shifted cell.
+- One click on a cell of an unselected table selects that cell; the top drag bar moves the table; clicking a header selects its column or row; dragging a header moves the column or row with its contents and size.
+- Dragging from A1 to C3 selects A1:C3; the right-edge "+" adds a column and the bottom-edge "+" adds a row; the context menu items work with a real mouse click.
+- Ctrl+clicking headers A and C selects columns A and C but not B; Ctrl+clicking A again deselects it.
+- `npx tsc --noEmit` and `npm run build` pass.
+
+Test steps:
+1. Insert a table; enter 1, 2, 3 in A1:A3 and `=SUM(A1:A3)` in A4: A4 shows 6. Change A2 to 5: A4 shows 9.
+2. Enter `=A1/0` in B1: `#DIV/0!`. Enter `=B2` in B2: `#CYCLE!`.
+3. Insert a row above row 1: the sum cell is now in A5 and still shows 9.
+4. Click empty canvas, then click C2 once: C2 is selected. Drag the top bar: the table moves. Click header B: column B is selected. Drag header A past B: the columns swap, contents and widths included.
+5. Delete the note you created.
 
 ## Progress
 
 <!-- /kit:dev-loop adds one line here per finished task, in the same commit as the task. -->
-- [x] T1 An open notebook shows a real empty state
-- [x] T2 The account menu shows on the notebook picker
-- [x] T3 Sign-in and sign-up errors say what went wrong
-- [x] T4 Google sign-in on sign-up, and a clear note when it isn't set up
-- [x] T5 Server side of the 6-digit password reset
-- [x] T6 Forgot-password screens in the app
-- [x] T7 Remove code nothing uses
+- [x] T1 Adding a page can't fail silently or use stale order
+- [x] T2 Opening a page without editing never changes it
+- [x] T3 An open page shows edits from other devices
+- [x] T4 Catching-up state after launch
+- [x] T5 Backups tab to view and restore losing versions
+- [x] T6 Notes deleted on another device don't linger as zombies
+- [x] T7 Resizable sidebars
+- [x] T8 Insert ribbon tab replaces File
+- [x] T9 Insert a table onto the canvas
+- [x] T10 Table rows, columns, resizing, selection and clipboard
+- [x] T11 Table formulas

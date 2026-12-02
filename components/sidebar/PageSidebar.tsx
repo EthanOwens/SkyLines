@@ -1,8 +1,9 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { DragEvent } from "react";
 import { ChevronLeft, ChevronRight, Clipboard, Plus } from "lucide-react";
+import { autoColorForNewPage } from "@/lib/colors/autoColor";
 import { createPage, getPages, updatePage } from "@/lib/db/pages";
 import { isSidebarDragEvent, nextOrderValue, readSidebarDragPayload } from "@/lib/dnd/sidebar";
 import { pastePageClipboardEntry } from "@/lib/clipboard/sidebarClipboard";
@@ -17,6 +18,13 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { ContextMenu, ContextMenuTrigger } from "@/components/ui/context-menu";
 import { PageItem } from "./PageItem";
+import { ResizeHandle } from "./ResizeHandle";
+import {
+  DEFAULT_SIDEBAR_WIDTHS,
+  clampSidebarWidth,
+  getSidebarWidths,
+  setSidebarWidth,
+} from "@/lib/sidebarWidths";
 import type { Note } from "@/types";
 
 // Sidebar listing the open note's pages. Shares the store's pages and
@@ -38,6 +46,17 @@ export function PageSidebar({ note }: Props) {
   const setClipboard = useAppStore((s) => s.setClipboard);
 
   const [collapsed, setCollapsed] = useState(false);
+  const [width, setWidth] = useState(DEFAULT_SIDEBAR_WIDTHS.page);
+  const sidebarRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    setWidth(getSidebarWidths().page);
+  }, []);
+
+  function otherSidebarWidth() {
+    return document.querySelector<HTMLElement>("[data-note-sidebar]")?.offsetWidth ?? 0;
+  }
+
   const [creating, setCreating] = useState(false);
   const [rootDropActive, setRootDropActive] = useState(false);
 
@@ -61,15 +80,21 @@ export function PageSidebar({ note }: Props) {
   async function handleAddPage() {
     if (creating) return;
     setCreating(true);
+    let newId: string | undefined;
     try {
-      const newId = await createPage(
+      const color = await autoColorForNewPage(note.userId, note.id);
+      const current = await getPages(note.id, note.userId);
+      newId = await createPage(
         note.id,
         note.userId,
         "Untitled",
-        nextOrderValue(pages.map((p) => p.order)),
+        nextOrderValue(current.map((p) => p.order)),
+        color,
       );
-      await refresh(newId);
+    } catch (err) {
+      console.error("[PageSidebar] Failed to add page", err);
     } finally {
+      await refresh(newId).catch((err) => console.error("[PageSidebar] Failed to refresh pages", err));
       setCreating(false);
     }
   }
@@ -101,13 +126,14 @@ export function PageSidebar({ note }: Props) {
     const payload = readSidebarDragPayload(e);
     if (!payload || payload.type !== "page") return;
     // Dropped below the list: move to the end.
-    await updatePage(payload.id, { order: nextOrderValue(pages.map((p) => p.order)) });
+    const current = await getPages(note.id, note.userId);
+    await updatePage(payload.id, { order: nextOrderValue(current.map((p) => p.order)) });
     await refresh();
   }
 
   if (collapsed) {
     return (
-      <div className="flex h-full w-10 shrink-0 flex-col items-center gap-2 bg-sidebar py-3">
+      <div data-page-sidebar className="flex h-full w-10 shrink-0 flex-col items-center gap-2 bg-sidebar py-3">
         <Tooltip>
           <TooltipTrigger
             render={
@@ -123,7 +149,23 @@ export function PageSidebar({ note }: Props) {
   }
 
   return (
-    <div className="flex h-full w-52 shrink-0 flex-col bg-sidebar">
+    <div
+      ref={sidebarRef}
+      data-page-sidebar
+      style={{ width }}
+      className="relative flex h-full shrink-0 flex-col border-r border-border bg-sidebar"
+    >
+      <ResizeHandle
+        label="Resize pages sidebar"
+        getWidth={() => sidebarRef.current?.offsetWidth ?? width}
+        clamp={(w) => clampSidebarWidth("page", w, otherSidebarWidth())}
+        onResize={setWidth}
+        onCommit={(w) => setSidebarWidth("page", w)}
+        onReset={() => {
+          setWidth(DEFAULT_SIDEBAR_WIDTHS.page);
+          setSidebarWidth("page", DEFAULT_SIDEBAR_WIDTHS.page);
+        }}
+      />
       <div className="flex h-12 items-center justify-between px-3">
         <span className="text-sm font-semibold text-sidebar-foreground">Pages</span>
         <div className="flex items-center gap-1">

@@ -9,6 +9,7 @@ import {
   DefaultFillStyle,
   DefaultSizeStyle,
   GeoShapeGeoStyle,
+  createShapeId,
   react,
   useValue,
   type Editor,
@@ -18,7 +19,7 @@ import {
   type TLDefaultFillStyle,
   type TLDefaultSizeStyle,
 } from "@tldraw/tldraw";
-import { switchToToolExplicitly } from "@/components/canvas/RichTextTool";
+import { resumeEditingWithRichTextTool, switchToToolExplicitly } from "@/components/canvas/RichTextTool";
 import { StickyNotesHome } from "@/components/sticky/StickyNotesHome";
 import { cn } from "@/lib/utils";
 import { useAppStore } from "@/stores/appStore";
@@ -35,6 +36,7 @@ import {
   Link as LinkIcon,
   MousePointer2,
   Pencil,
+  Table as TableIcon,
   Eraser,
   Square,
   Circle,
@@ -55,7 +57,7 @@ import {
 
 // The Draw tab only appears on /canvas.
 
-type RibbonTab = "file" | "format" | "draw";
+type RibbonTab = "insert" | "format" | "draw";
 
 // Same trailing-slash normalization as AppShell (trailingSlash: true).
 function normalizePathname(pathname: string | null): string | null {
@@ -121,16 +123,15 @@ const NEUTRAL_FORMAT_STATE: FormatActionState = {
   highlight: null,
 };
 
-function FormatTab() {
+function InsertTab() {
   const activeEditor = useAppStore((s) => s.activeEditor);
+  const activeCanvasEditor = useAppStore((s) => s.activeCanvasEditor);
   const requestLinkDialog = useAppStore((s) => s.requestLinkDialog);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
-  // The editor's identity doesn't change with its state, so subscribe with
-  // useEditorState.
   const liveState = useEditorState({
     editor: activeEditor,
-    selector: ({ editor }) => (editor ? selectFormatActionState(editor) : null),
+    selector: ({ editor }) => (editor && !editor.isDestroyed ? selectFormatActionState(editor) : null),
   });
 
   const state = activeEditor && liveState ? liveState : NEUTRAL_FORMAT_STATE;
@@ -153,19 +154,25 @@ function FormatTab() {
     if (activeEditor) requestLinkDialog();
   }
 
+  function insertTable() {
+    if (!activeCanvasEditor) return;
+    const id = createShapeId();
+    const { w, h } = activeCanvasEditor.getShapeUtil("table").getDefaultProps();
+    const center = activeCanvasEditor.getViewportPageBounds().center;
+    activeCanvasEditor.markHistoryStoppingPoint("insert table");
+    activeCanvasEditor.createShape({ id, type: "table", x: center.x - w / 2, y: center.y - h / 2 });
+    resumeEditingWithRichTextTool(activeCanvasEditor, id);
+  }
+
   return (
     <div className="flex items-center gap-0.5 overflow-x-auto">
-      {formatActions.map((action) => (
-        <FormatBtn
-          key={action.id}
-          tip={action.tip}
-          active={action.isActive(state)}
-          disabled={disabledAll || action.isDisabled?.(state)}
-          onClick={() => activeEditor && action.run(activeEditor)}
-        >
-          <action.icon className="h-3.5 w-3.5" />
-        </FormatBtn>
-      ))}
+      <FormatBtn
+        tip={activeCanvasEditor ? "Table" : "Open a canvas page"}
+        disabled={!activeCanvasEditor}
+        onClick={insertTable}
+      >
+        <TableIcon className="h-3.5 w-3.5" />
+      </FormatBtn>
 
       <Separator orientation="vertical" className="mx-1 h-5" />
 
@@ -180,6 +187,36 @@ function FormatTab() {
         <LinkIcon className="h-3.5 w-3.5" />
       </FormatBtn>
       <input ref={fileInputRef} type="file" accept="image/*" className="hidden" onChange={insertImage} />
+    </div>
+  );
+}
+
+function FormatTab() {
+  const activeEditor = useAppStore((s) => s.activeEditor);
+
+  // The editor's identity doesn't change with its state, so subscribe with
+  // useEditorState.
+  const liveState = useEditorState({
+    editor: activeEditor,
+    selector: ({ editor }) => (editor && !editor.isDestroyed ? selectFormatActionState(editor) : null),
+  });
+
+  const state = activeEditor && liveState ? liveState : NEUTRAL_FORMAT_STATE;
+  const disabledAll = !activeEditor || !liveState;
+
+  return (
+    <div className="flex items-center gap-0.5 overflow-x-auto">
+      {formatActions.map((action) => (
+        <FormatBtn
+          key={action.id}
+          tip={action.tip}
+          active={action.isActive(state)}
+          disabled={disabledAll || action.isDisabled?.(state)}
+          onClick={() => activeEditor && action.run(activeEditor)}
+        >
+          <action.icon className="h-3.5 w-3.5" />
+        </FormatBtn>
+      ))}
 
       <Separator orientation="vertical" className="mx-1 h-5" />
 
@@ -526,14 +563,14 @@ export function Ribbon() {
   const normalizedPathname = normalizePathname(pathname);
   const isCanvasRoute = normalizedPathname === "/canvas";
 
-  const [activeTab, setActiveTab] = useState<RibbonTab>("file");
+  const [activeTab, setActiveTab] = useState<RibbonTab>("insert");
   const [stickyHomeOpen, setStickyHomeOpen] = useState(false);
 
-  // Fall back to File if the Draw tab is open when leaving /canvas.
-  const effectiveTab = activeTab === "draw" && !isCanvasRoute ? "file" : activeTab;
+  // Fall back to Insert if the Draw tab is open when leaving /canvas.
+  const effectiveTab = activeTab === "draw" && !isCanvasRoute ? "insert" : activeTab;
 
   const tabs: { id: RibbonTab; label: string }[] = [
-    { id: "file", label: "File" },
+    { id: "insert", label: "Insert" },
     { id: "format", label: "Format" },
     ...(isCanvasRoute ? ([{ id: "draw", label: "Draw" }] as const) : []),
   ];
@@ -604,9 +641,7 @@ export function Ribbon() {
         </button>
       </div>
       <div className="flex-1 px-3 py-2 text-sm text-muted-foreground">
-        {effectiveTab === "file" && (
-          <div className="flex items-center text-muted-foreground">No actions available.</div>
-        )}
+        {effectiveTab === "insert" && <InsertTab />}
         {effectiveTab === "format" && <FormatTab />}
         {effectiveTab === "draw" && <DrawTab />}
       </div>

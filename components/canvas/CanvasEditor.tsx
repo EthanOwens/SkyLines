@@ -31,11 +31,14 @@ import {
   saveImageBytes,
   stripAssetPrefix,
 } from "@/lib/images/localImages";
-import { createPage, getPages, updatePage } from "@/lib/db/pages";
+import { autoColorForNewPage } from "@/lib/colors/autoColor";
+import { createPage, getPageRowById, getPages, updatePage } from "@/lib/db/pages";
+import { subscribeDataChange } from "@/lib/db/events";
 import { revealImage } from "@/lib/tiptap/imageId";
 import { useAppStore } from "@/stores/appStore";
-import type { Note } from "@/types";
+import type { Note, Page as PageType } from "@/types";
 import { RichTextShapeUtil, useCopyShapeReference, type RichTextShape } from "./RichTextShape";
+import { TableShapeUtil } from "./TableShape";
 import {
   RichTextTool,
   installRichTextToolAutoReturn,
@@ -44,7 +47,7 @@ import {
 
 // Module-level so <Tldraw> sees stable identities; it rebuilds internal
 // registries otherwise.
-const shapeUtils = [RichTextShapeUtil];
+const shapeUtils = [RichTextShapeUtil, TableShapeUtil];
 const tools = [RichTextTool];
 // Module-level for a stable identity. Files are never deleted, so remove is a no-op.
 const assetStore: TLAssetStore = {
@@ -161,11 +164,44 @@ function formatLongLastEdited(ms: number) {
   return `${longDateFormatter.format(d)} ${longTimeFormatter.format(d)}`;
 }
 
+// Key-order-independent form of a snapshot's document. The camera and other
+// session state differ per device and must not count as a change.
+function stableDocument(snapshot: unknown): string {
+  const doc = (snapshot as { document?: unknown } | null)?.document;
+  const walk = (v: unknown): unknown => {
+    if (Array.isArray(v)) return v.map(walk);
+    if (v && typeof v === "object") {
+      const o = v as Record<string, unknown>;
+      return Object.fromEntries(
+        Object.keys(o)
+          .sort()
+          .map((k) => [k, walk(o[k])]),
+      );
+    }
+    return v;
+  };
+  return JSON.stringify(walk(doc ?? null));
+}
+
+function sameDocument(a: unknown, b: unknown): boolean {
+  return stableDocument(a) === stableDocument(b);
+}
+
 export function CanvasEditor({ note }: Props) {
   const saveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   // Lets a pending debounced save flush on unmount (the component is keyed by
   // note id).
   const pendingSaveRef = useRef(false);
+  // Serialized snapshot last loaded or saved; saves that match it are skipped.
+  const lastSnapshotRef = useRef<string | null>(null);
+  // updatedAt of the page row the editor last loaded or saved.
+  const lastUpdatedAtRef = useRef(0);
+  const currentPageIdRef = useRef<string | null>(null);
+  // Newest clean remote version waiting to be applied.
+  const remoteCandidateRef = useRef<PageType | null>(null);
+  const tryApplyRemoteRef = useRef<() => void>(() => {});
+  const titleInputRef = useRef<HTMLInputElement | null>(null);
+  const [newerPage, setNewerPage] = useState<PageType | null>(null);
   const setActiveCanvasEditor = useAppStore((s) => s.setActiveCanvasEditor);
   const router = useRouter();
   const searchParams = useSearchParams();
@@ -185,6 +221,19 @@ export function CanvasEditor({ note }: Props) {
 
   useEffect(() => {
     let cancelled = false;
+    let stopWaiting: (() => void) | null = null;
+    const waitForSettled = () =>
+      new Promise<void>((resolve) => {
+        if (useAppStore.getState().initialSync === "settled") return resolve();
+        const unsubscribe = useAppStore.subscribe((state) => {
+          if (state.initialSync === "settled") stopWaiting?.();
+        });
+        stopWaiting = () => {
+          unsubscribe();
+          stopWaiting = null;
+          resolve();
+        };
+      });
     setPagesLoading(true);
     setPages([]);
     setSelectedPageId(null);
@@ -196,10 +245,18 @@ export function CanvasEditor({ note }: Props) {
       // page and carry over canvasData. Tiptap-only content needs a live editor
       // and is migrated in handleMount.
       if (notePages.length === 0) {
+        // The pages may still be on their way from the server.
+        await waitForSettled();
+        if (cancelled) return;
+        notePages = await getPages(note.id, note.userId);
+      }
+
+      if (notePages.length === 0) {
         let creation = inFlightDefaultPageCreation.get(note.id);
         if (!creation) {
           creation = (async () => {
-            const newPageId = await createPage(note.id, note.userId, "Untitled", 0);
+            const color = await autoColorForNewPage(note.userId, note.id);
+            const newPageId = await createPage(note.id, note.userId, "Untitled", 0, color);
             if (note.canvasData) {
               await updatePage(newPageId, { canvasData: note.canvasData });
             }
@@ -225,6 +282,7 @@ export function CanvasEditor({ note }: Props) {
 
     return () => {
       cancelled = true;
+      stopWaiting?.();
     };
   }, [note.id, note.userId]);
 
@@ -261,8 +319,106 @@ export function CanvasEditor({ note }: Props) {
   const [titleDraft, setTitleDraft] = useState(selectedPage?.title || "Untitled");
 
   useEffect(() => {
+    if (document.activeElement === titleInputRef.current) return;
     setTitleDraft(selectedPage?.title || "Untitled");
   }, [selectedPage?.id, selectedPage?.title]);
+
+  // Loads only the document, so the camera and tool stay put. Marked remote so
+  // autosave doesn't treat it as a user edit.
+  function applyRemotePage(editor: Editor, remote: PageType) {
+    const snapshot = remote.canvasData as TLEditorSnapshot | null;
+    if (snapshot?.document) {
+      try {
+        editor.store.mergeRemoteChanges(() => editor.loadSnapshot({ document: snapshot.document }));
+      } catch (e) {
+        console.error("[CanvasEditor] Could not apply remote page", e);
+        return;
+      }
+    }
+    lastSnapshotRef.current = JSON.stringify(editor.getSnapshot());
+    lastUpdatedAtRef.current = remote.updatedAt;
+  }
+
+  tryApplyRemoteRef.current = () => {
+    const remote = remoteCandidateRef.current;
+    const editor = editorRef.current;
+    if (!remote || !editor || remote.id !== currentPageIdRef.current) return;
+    const idle =
+      !pendingSaveRef.current &&
+      editor.getEditingShapeId() === null &&
+      !useAppStore.getState().activeEditor?.isFocused;
+    if (idle) {
+      remoteCandidateRef.current = null;
+      setNewerPage(null);
+      applyRemotePage(editor, remote);
+    } else {
+      setNewerPage(remote);
+    }
+  };
+
+  function reloadNewerPage() {
+    const editor = editorRef.current;
+    const remote = remoteCandidateRef.current;
+    if (!editor || !remote) return;
+    if (saveTimer.current) clearTimeout(saveTimer.current);
+    pendingSaveRef.current = false;
+    editor.setEditingShape(null);
+    remoteCandidateRef.current = null;
+    setNewerPage(null);
+    applyRemotePage(editor, remote);
+  }
+
+  // Remote pulls change the note's pages: refetch the list and compare the open
+  // page with what the editor holds.
+  useEffect(() => {
+    let cancelled = false;
+    let requestId = 0;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+
+    const refetch = async () => {
+      const myRequestId = ++requestId;
+      const fresh = await getPages(note.id, note.userId);
+      if (cancelled || myRequestId !== requestId || fresh.length === 0) return;
+      const state = useAppStore.getState();
+      if (state.pagesLoading) return;
+
+      const key = (list: PageType[]) =>
+        list
+          .map((p) => `${p.id}|${p.title}|${p.order}|${p.color}|${p.updatedAt}|${p.dirty}`)
+          .join("\n");
+      if (key(fresh) !== key(state.pages)) setPages(fresh);
+
+      const selectedId = state.selectedPageId;
+      if (selectedId && !fresh.some((p) => p.id === selectedId)) {
+        setSelectedPageId(fresh[0].id);
+        return;
+      }
+      const remote = fresh.find((p) => p.id === selectedId);
+      if (!remote || remote.id !== currentPageIdRef.current) return;
+      // Dirty rows are this device's own writes.
+      if (remote.dirty || remote.updatedAt <= lastUpdatedAtRef.current) return;
+      const liveEditor = editorRef.current;
+      if (liveEditor && sameDocument(remote.canvasData, liveEditor.getSnapshot())) {
+        lastUpdatedAtRef.current = remote.updatedAt;
+        return;
+      }
+      remoteCandidateRef.current = remote;
+      tryApplyRemoteRef.current();
+    };
+
+    const unsubscribe = subscribeDataChange((origin) => {
+      if (origin !== "remote") return;
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(() => {
+        refetch().catch((e) => console.error("[CanvasEditor] Could not refresh pages", e));
+      }, 300);
+    });
+    return () => {
+      cancelled = true;
+      if (timer) clearTimeout(timer);
+      unsubscribe();
+    };
+  }, [note.id, note.userId, setPages, setSelectedPageId]);
 
   async function commitTitle() {
     if (!selectedPage) return;
@@ -343,8 +499,42 @@ export function CanvasEditor({ note }: Props) {
           props: { w: 480, h: 320, content: note.content as object },
         });
         const snapshot = editor.getSnapshot();
+        lastSnapshotRef.current = JSON.stringify(snapshot);
         void updatePage(page.id, { canvasData: snapshot as unknown as object });
       }
+      lastSnapshotRef.current = JSON.stringify(editor.getSnapshot());
+      lastUpdatedAtRef.current = page.updatedAt;
+      currentPageIdRef.current = page.id;
+      remoteCandidateRef.current = null;
+      setNewerPage(null);
+
+      // Read-only until the first server data has landed, so a stale device
+      // can't edit old content.
+      const syncReadonly = () =>
+        editor.updateInstanceState({ isReadonly: useAppStore.getState().initialSync === "pending" });
+      syncReadonly();
+      const stopReadonlyWatcher = useAppStore.subscribe((state, prev) => {
+        if (state.initialSync !== prev.initialSync) syncReadonly();
+      });
+
+      // Persists only when the document differs from what was last loaded or
+      // saved.
+      const saveIfChanged = () => {
+        const snapshot = editor.getSnapshot();
+        const serialized = JSON.stringify(snapshot);
+        if (serialized === lastSnapshotRef.current) return;
+        lastSnapshotRef.current = serialized;
+        void updatePage(page.id, { canvasData: snapshot as unknown as object })
+          .then(() => getPageRowById(page.id, page.userId))
+          .then((row) => {
+            // updatePage only writes the DB; refresh the in-memory pages so the
+            // header's updatedAt stays current.
+            const updatedAt = row?.updatedAt ?? Date.now();
+            if (editorRef.current === editor) lastUpdatedAtRef.current = updatedAt;
+            const freshPages = useAppStore.getState().pages;
+            setPages(freshPages.map((p) => (p.id === page.id ? { ...p, updatedAt } : p)));
+          });
+      };
 
       // Text boxes that aren't being edited have no editor to convert old
       // data: pictures, so do it here.
@@ -367,7 +557,9 @@ export function CanvasEditor({ note }: Props) {
           changed = true;
         }
         if (changed) {
-          await updatePage(page.id, { canvasData: editor.getSnapshot() as unknown as object });
+          const snapshot = editor.getSnapshot();
+          lastSnapshotRef.current = JSON.stringify(snapshot);
+          await updatePage(page.id, { canvasData: snapshot as unknown as object });
         }
       })().catch((e) => console.error("[images] could not convert old pictures", e));
 
@@ -393,26 +585,31 @@ export function CanvasEditor({ note }: Props) {
           if (saveTimer.current) clearTimeout(saveTimer.current);
           pendingSaveRef.current = true;
           saveTimer.current = setTimeout(() => {
-            const snapshot = editor.getSnapshot();
-            void updatePage(page.id, { canvasData: snapshot as unknown as object }).then(() => {
-              // updatePage only writes the DB; refresh the in-memory pages so
-              // the header's updatedAt stays current.
-              const freshPages = useAppStore.getState().pages;
-              setPages(
-                freshPages.map((p) =>
-                  p.id === page.id ? { ...p, updatedAt: Date.now() } : p,
-                ),
-              );
-            });
+            saveIfChanged();
             pendingSaveRef.current = false;
+            tryApplyRemoteRef.current();
           }, 800);
         },
         { source: "user", scope: "document" },
       );
 
+      // A deferred remote edit applies once editing ends.
+      const stopEditingWatcher = react("canvas: retry deferred remote edit", () => {
+        editor.getEditingShapeId();
+        tryApplyRemoteRef.current();
+      });
+      const stopStoreWatcher = useAppStore.subscribe((state, prev) => {
+        if (state.activeEditor !== prev.activeEditor) tryApplyRemoteRef.current();
+      });
+
       return () => {
         setActiveCanvasEditor(null);
         if (editorRef.current === editor) editorRef.current = null;
+        currentPageIdRef.current = null;
+        stopEditingWatcher();
+        stopStoreWatcher();
+        stopReadonlyWatcher();
+        if (!editor.isDisposed) editor.updateInstanceState({ isReadonly: false });
         if (saveTimer.current) clearTimeout(saveTimer.current);
         unlisten();
         stopConfinementWatcher();
@@ -420,15 +617,7 @@ export function CanvasEditor({ note }: Props) {
         // Flush a pending save so leaving mid-debounce doesn't drop the edit.
         if (pendingSaveRef.current) {
           pendingSaveRef.current = false;
-          const snapshot = editor.getSnapshot();
-          void updatePage(page.id, { canvasData: snapshot as unknown as object }).then(() => {
-            const freshPages = useAppStore.getState().pages;
-            setPages(
-              freshPages.map((p) =>
-                p.id === page.id ? { ...p, updatedAt: Date.now() } : p,
-              ),
-            );
-          });
+          saveIfChanged();
         }
       };
     },
@@ -447,6 +636,7 @@ export function CanvasEditor({ note }: Props) {
     <div className="canvas-editor-container relative flex h-full w-full flex-1 flex-col">
       <div className="shrink-0 border-b border-border px-4 py-2">
         <input
+          ref={titleInputRef}
           className="w-full bg-transparent text-lg font-semibold text-foreground outline-none"
           value={titleDraft}
           onChange={(e) => setTitleDraft(e.target.value)}
@@ -461,6 +651,28 @@ export function CanvasEditor({ note }: Props) {
           }}
         />
       </div>
+      {newerPage && (
+        <div className="flex shrink-0 items-center gap-3 border-b border-border bg-muted px-4 py-1.5 text-sm text-foreground">
+          <span>A newer version of this page is available</span>
+          <button
+            type="button"
+            className="rounded bg-primary px-2 py-0.5 text-xs text-primary-foreground"
+            onClick={reloadNewerPage}
+          >
+            Reload
+          </button>
+          <button
+            type="button"
+            className="ml-auto text-xs text-muted-foreground hover:text-foreground"
+            onClick={() => {
+              remoteCandidateRef.current = null;
+              setNewerPage(null);
+            }}
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
       <div className="shrink-0 px-4 py-1 text-xs text-muted-foreground">
         {formatLongLastEdited(selectedPage.updatedAt)}
       </div>

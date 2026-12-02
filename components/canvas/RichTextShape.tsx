@@ -508,7 +508,7 @@ function RichTextShapeComponent({ shape }: { shape: RichTextShape }) {
   // useEditorState because selection changes don't fire onUpdate.
   const bubbleMenuState = useEditorState({
     editor: tiptapEditor,
-    selector: ({ editor }) => (editor ? selectFormatActionState(editor) : null),
+    selector: ({ editor }) => (editor && !editor.isDestroyed ? selectFormatActionState(editor) : null),
   });
 
   const chipSelected = useEditorState({
