@@ -359,6 +359,9 @@ export function CanvasEditor({ note }: Props) {
     const idle =
       !pendingSaveRef.current &&
       editor.getEditingShapeId() === null &&
+      // A remote load mid-drag replaces the shape records under the pointer.
+      !editor.inputs.getIsDragging() &&
+      !editor.isIn("select.translating") &&
       !useAppStore.getState().activeEditor?.isFocused;
     if (idle) {
       remoteCandidateRef.current = null;

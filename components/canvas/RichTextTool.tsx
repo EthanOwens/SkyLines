@@ -443,10 +443,45 @@ export function installRichTextToolAutoReturn(editor: Editor): () => void {
     const sessionOwnedByThisTool = shapesWithEditSessionOwnedByThisTool.has(editingShapeId);
     switchToToolExplicitly(editor, sessionOwnedByThisTool ? "rich-text" : "select");
   }
+  // After a drag the box stays selected under the select tool, whose click on a
+  // selected custom shape does nothing; edit it like the rich-text tool would.
+  let clickEditTimer: ReturnType<typeof setTimeout> | undefined;
+  // Only a shape already selected at pointerdown qualifies; tldraw selects an unselected one itself.
+  let selectedAtPointerDown: TLShapeId | undefined;
+  function recordSelectionAtPointerDown() {
+    const selected = editor.getSelectedShapeIds();
+    selectedAtPointerDown = selected.length === 1 ? selected[0] : undefined;
+  }
+  function editClickedSelectedShape(event: PointerEvent) {
+    if (event.button !== 0 || !editor.isIn("select.pointing_shape")) return;
+    if (event.shiftKey || event.ctrlKey || event.metaKey || event.altKey) return;
+    if (editor.inputs.getIsDragging()) return;
+    const selected = editor.getSelectedShapeIds();
+    if (selected.length !== 1) return;
+    const id = selected[0];
+    if (id !== selectedAtPointerDown) return;
+    const shape = editor.getShape(id);
+    if (shape?.type !== "rich-text" || !editor.canEditShape(id)) return;
+    if (editor.getShapeAtPoint(editor.inputs.getCurrentPagePoint(), { hitInside: true })?.id !== id) return;
+    const { clientX, clientY } = event;
+    // Runs after tldraw has handled this pointerup and returned to idle.
+    clearTimeout(clickEditTimer);
+    clickEditTimer = setTimeout(() => {
+      if (!editor.isIn("select.idle") || editor.getEditingShapeId()) return;
+      useAppStore.getState().setPendingEditClickPoint({ shapeId: id, clientX, clientY });
+      shapesWithEditSessionOwnedByThisTool.add(id);
+      editor.setEditingShape(id);
+    }, 0);
+  }
   const container = editor.getContainer();
   container.addEventListener("pointerdown", endEditingOnRightClickElsewhere, true);
+  container.addEventListener("pointerdown", recordSelectionAtPointerDown, true);
+  container.addEventListener("pointerup", editClickedSelectedShape, true);
 
   return () => {
+    clearTimeout(clickEditTimer);
+    container.removeEventListener("pointerup", editClickedSelectedShape, true);
+    container.removeEventListener("pointerdown", recordSelectionAtPointerDown, true);
     container.removeEventListener("pointerdown", endEditingOnRightClickElsewhere, true);
     unregister();
     stopWatcher();

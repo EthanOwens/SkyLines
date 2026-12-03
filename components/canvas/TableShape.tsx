@@ -215,6 +215,11 @@ export class TableShapeUtil extends BaseBoxShapeUtil<TableShape> {
     return true;
   }
 
+  // Culled shapes get display:none, which drops them mid-drag in WebView2.
+  override canCull() {
+    return false;
+  }
+
   override getDefaultProps(): TableShape["props"] {
     const colWidths = Array<number>(DEFAULT_COLUMNS).fill(DEFAULT_COL_WIDTH);
     const rowHeights = Array<number>(DEFAULT_ROWS).fill(DEFAULT_ROW_HEIGHT);

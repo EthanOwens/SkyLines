@@ -88,6 +88,16 @@ function useIsHoveredShape(shapeId: TLShapeId) {
   return useValue("isHovered", () => editor.getHoveredShapeId() === shapeId, [editor, shapeId]);
 }
 
+// Hover drops when the pointer outruns the shape mid-drag, so the bar needs this.
+function useIsTranslatingShape(shapeId: TLShapeId) {
+  const editor = useTldrawEditor();
+  return useValue(
+    "isTranslating",
+    () => editor.isIn("select.translating") && editor.getSelectedShapeIds().includes(shapeId),
+    [editor, shapeId],
+  );
+}
+
 // Same subset as RichTextEditor's bubble menu.
 const BUBBLE_MENU_ACTION_IDS = ["bold", "italic", "strike", "code", "bulletList", "orderedList"];
 const bubbleMenuActions = formatActions.filter((a) => BUBBLE_MENU_ACTION_IDS.includes(a.id));
@@ -154,6 +164,11 @@ export class RichTextShapeUtil extends BaseBoxShapeUtil<RichTextShape> {
 
   override canEdit() {
     return true;
+  }
+
+  // Culled shapes get display:none, which drops them mid-drag in WebView2.
+  override canCull() {
+    return false;
   }
 
   override getDefaultProps(): RichTextShape["props"] {
@@ -317,8 +332,9 @@ function RichTextShapeComponent({ shape }: { shape: RichTextShape }) {
   const tldrawEditor = useTldrawEditor();
   const isEditing = useIsEditing(shape.id);
   const isHovered = useIsHoveredShape(shape.id);
-  // The border and handle bar show on hover or while editing.
-  const showChrome = isHovered || isEditing;
+  const isTranslating = useIsTranslatingShape(shape.id);
+  // The border and handle bar show on hover, while editing, or while being dragged.
+  const showChrome = isHovered || isEditing || isTranslating;
   const setActiveEditor = useAppStore((s) => s.setActiveEditor);
   const setPendingEditClickPoint = useAppStore((s) => s.setPendingEditClickPoint);
   const { user } = useAuthContext();

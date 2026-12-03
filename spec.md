@@ -101,7 +101,7 @@ Test steps:
 
 ### T3 Text boxes don't vanish while dragged
 
-Status: todo
+Status: done
 Depends on: T1
 Tester: yes, for the culling and remote-apply checks; the visual drag is manual
 
@@ -619,3 +619,4 @@ Test steps:
 <!-- /kit:dev-loop adds one line here per finished task, in the same commit as the task. -->
 - [x] T1 Edits survive switching pages
 - [x] T2 A page that fails to load is never overwritten
+- [x] T3 Text boxes don't vanish while dragged
