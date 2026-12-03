@@ -14,6 +14,16 @@ import type {
 import type { Theme } from "@/lib/themes/types";
 import { BUILTIN_THEMES } from "@/lib/themes/builtin";
 import type { ClipboardEntry } from "@/lib/clipboard/sidebarClipboard";
+import type { MultiSelection, Pos } from "@/lib/tables/grid";
+
+// The table being edited and its selection. Lives here, not in shape props, so
+// selecting never creates history entries or triggers autosave.
+export interface ActiveTable {
+  shapeId: TLShapeId;
+  anchor: Pos;
+  focus: Pos;
+  multi: MultiSelection | null;
+}
 
 // Session-only history of note visits, kept separate from browser history so UI
 // interactions like switching ribbon tabs don't count as pages.
@@ -53,6 +63,9 @@ interface AppState {
   // The tldraw editor, set while any canvas note is open. Can be set together
   // with activeEditor; undo/redo prefer activeEditor.
   activeCanvasEditor: TldrawEditor | null;
+  // Set while a table shape is being edited; null otherwise. Only the owning
+  // table clears it.
+  activeTable: ActiveTable | null;
 
   // Where the click that started editing a shape landed, so RichTextShape can
   // put the cursor there. Read once and cleared; never set for new shapes.
@@ -107,6 +120,7 @@ interface AppState {
   setActiveEditor: (editor: Editor | null) => void;
   requestLinkDialog: () => void;
   setActiveCanvasEditor: (editor: TldrawEditor | null) => void;
+  setActiveTable: (table: ActiveTable | null) => void;
   setPendingEditClickPoint: (point: AppState["pendingEditClickPoint"]) => void;
   setIsHistoryNavigation: (value: boolean) => void;
   setAvailableThemes: (themes: Theme[]) => void;
@@ -140,6 +154,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   activeEditor: null,
   linkDialogRequest: 0,
   activeCanvasEditor: null,
+  activeTable: null,
   pendingEditClickPoint: null,
   noteHistory: [],
   historyIndex: -1,
@@ -189,6 +204,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   setActiveEditor: (activeEditor) => set({ activeEditor }),
   requestLinkDialog: () => set((s) => ({ linkDialogRequest: s.linkDialogRequest + 1 })),
   setActiveCanvasEditor: (activeCanvasEditor) => set({ activeCanvasEditor }),
+  setActiveTable: (activeTable) => set({ activeTable }),
   setPendingEditClickPoint: (pendingEditClickPoint) => set({ pendingEditClickPoint }),
   setIsHistoryNavigation: (value) => set({ isHistoryNavigation: value }),
   setAvailableThemes: (availableThemes) => set({ availableThemes }),

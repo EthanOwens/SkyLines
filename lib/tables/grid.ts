@@ -1,0 +1,176 @@
+// Pure table grid helpers. Imported by bare Node in scripts/, so: relative imports with a
+// .ts extension, no "@/" aliases, erasable TypeScript only.
+
+import { cellKey, createCellDisplay, parseCellKey, rewriteFormulaRefs } from "./formula.ts";
+
+export const TABLE_GUTTER_WIDTH = 36;
+export const TABLE_HEADER_HEIGHT = 24;
+export const DEFAULT_COLUMNS = 4;
+export const DEFAULT_ROWS = 5;
+export const DEFAULT_COL_WIDTH = 100;
+export const DEFAULT_ROW_HEIGHT = 28;
+export const MIN_COL_WIDTH = 40;
+export const MIN_ROW_HEIGHT = 20;
+export const MAX_COLUMNS = 100;
+export const MAX_ROWS = 500;
+
+export type Pos = { col: number; row: number };
+export type Range = { c0: number; c1: number; r0: number; r1: number };
+export type Axis = "col" | "row";
+export type Grid = {
+  colWidths: number[];
+  rowHeights: number[];
+  cells: Record<string, string>;
+};
+export type GridWithSize = Grid & { w: number; h: number };
+
+// Ctrl-toggled whole columns or rows besides the anchor/focus range.
+export type MultiSelection = { axis: Axis; ranges: Range[] };
+
+export function sum(values: number[]) {
+  return values.reduce((a, b) => a + b, 0);
+}
+
+export function span(from: number, to: number) {
+  return Array.from({ length: to - from + 1 }, (_, i) => from + i);
+}
+
+export function withSize(grid: Grid): GridWithSize {
+  return {
+    ...grid,
+    w: TABLE_GUTTER_WIDTH + sum(grid.colWidths),
+    h: TABLE_HEADER_HEIGHT + sum(grid.rowHeights),
+  };
+}
+
+function remapCells(cells: Record<string, string>, map: (pos: Pos) => Pos | null) {
+  const next: Record<string, string> = {};
+  for (const [key, value] of Object.entries(cells)) {
+    const pos = parseCellKey(key);
+    const moved = pos && map(pos);
+    if (moved) next[cellKey(moved.col, moved.row)] = rewriteFormulaRefs(value, map);
+  }
+  return next;
+}
+
+export function insertLines(grid: Grid, axis: Axis, at: number, count: number): GridWithSize {
+  const sizes = axis === "col" ? grid.colWidths : grid.rowHeights;
+  const fill = Array<number>(count).fill(axis === "col" ? DEFAULT_COL_WIDTH : DEFAULT_ROW_HEIGHT);
+  const nextSizes = [...sizes.slice(0, at), ...fill, ...sizes.slice(at)];
+  const cells = remapCells(grid.cells, (p) => {
+    const i = axis === "col" ? p.col : p.row;
+    if (i < at) return p;
+    return axis === "col" ? { col: p.col + count, row: p.row } : { col: p.col, row: p.row + count };
+  });
+  return withSize(
+    axis === "col"
+      ? { colWidths: nextSizes, rowHeights: grid.rowHeights, cells }
+      : { colWidths: grid.colWidths, rowHeights: nextSizes, cells },
+  );
+}
+
+// Returns null when it would remove every line on the axis.
+export function deleteLines(grid: Grid, axis: Axis, start: number, end: number): GridWithSize | null {
+  const sizes = axis === "col" ? grid.colWidths : grid.rowHeights;
+  const count = end - start + 1;
+  if (count >= sizes.length) return null;
+  const nextSizes = [...sizes.slice(0, start), ...sizes.slice(end + 1)];
+  const cells = remapCells(grid.cells, (p) => {
+    const i = axis === "col" ? p.col : p.row;
+    if (i < start) return p;
+    if (i <= end) return null;
+    return axis === "col" ? { col: p.col - count, row: p.row } : { col: p.col, row: p.row - count };
+  });
+  return withSize(
+    axis === "col"
+      ? { colWidths: nextSizes, rowHeights: grid.rowHeights, cells }
+      : { colWidths: grid.colWidths, rowHeights: nextSizes, cells },
+  );
+}
+
+// Moves lines start..end so the block begins at index `to` among the remaining lines.
+export function moveLines(grid: Grid, axis: Axis, start: number, end: number, to: number): GridWithSize {
+  const sizes = axis === "col" ? grid.colWidths : grid.rowHeights;
+  const indices = sizes.map((_, i) => i);
+  const remaining = indices.filter((i) => i < start || i > end);
+  const block = indices.filter((i) => i >= start && i <= end);
+  const order = [...remaining.slice(0, to), ...block, ...remaining.slice(to)];
+  const newIndex: number[] = [];
+  order.forEach((old, i) => (newIndex[old] = i));
+  const nextSizes = order.map((i) => sizes[i]);
+  const cells = remapCells(grid.cells, (p) => {
+    if (axis === "col") return { col: newIndex[p.col] ?? p.col, row: p.row };
+    return { col: p.col, row: newIndex[p.row] ?? p.row };
+  });
+  return withSize(
+    axis === "col"
+      ? { colWidths: nextSizes, rowHeights: grid.rowHeights, cells }
+      : { colWidths: grid.colWidths, rowHeights: nextSizes, cells },
+  );
+}
+
+// Tab-separated rows; values with tabs, quotes or newlines are quoted like Excel does.
+export function toTsv(cells: Record<string, string>, rowIdx: number[], colIdx: number[]): string {
+  const lines: string[] = [];
+  for (const r of rowIdx) {
+    const line: string[] = [];
+    for (const c of colIdx) {
+      const value = cells[cellKey(c, r)] ?? "";
+      line.push(/[\t\n\r"]/.test(value) ? `"${value.replace(/"/g, '""')}"` : value);
+    }
+    lines.push(line.join("\t"));
+  }
+  return lines.join("\n");
+}
+
+export function parseTsv(text: string): string[][] {
+  const rows: string[][] = [[]];
+  let field = "";
+  let quoted = false;
+  let fieldStart = true;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (quoted) {
+      if (ch === '"' && text[i + 1] === '"') {
+        field += '"';
+        i++;
+      } else if (ch === '"') {
+        quoted = false;
+      } else {
+        field += ch;
+      }
+    } else if (ch === '"' && fieldStart) {
+      quoted = true;
+      fieldStart = false;
+    } else if (ch === "\t") {
+      rows[rows.length - 1].push(field);
+      field = "";
+      fieldStart = true;
+    } else if (ch === "\n" || ch === "\r") {
+      if (ch === "\r" && text[i + 1] === "\n") i++;
+      rows[rows.length - 1].push(field);
+      rows.push([]);
+      field = "";
+      fieldStart = true;
+    } else {
+      field += ch;
+      fieldStart = false;
+    }
+  }
+  const last = rows[rows.length - 1];
+  // A trailing newline (Excel adds one) doesn't make an extra row.
+  if (last.length > 0 || field !== "" || rows.length === 1) last.push(field);
+  else rows.pop();
+  return rows;
+}
+
+const displayCache = new WeakMap<object, { cols: number; rows: number; display: (key: string) => string }>();
+
+// Shape updates replace `cells`, so the identity is a safe cache key.
+export function getCellDisplay(cells: Record<string, string>, cols: number, rows: number) {
+  const hit = displayCache.get(cells);
+  if (hit && hit.cols === cols && hit.rows === rows) return hit.display;
+  const display = createCellDisplay(cells, cols, rows);
+  displayCache.set(cells, { cols, rows, display });
+  return display;
+}

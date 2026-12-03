@@ -146,7 +146,7 @@ Test steps:
 
 ### T5 Table code split and selection in the store
 
-Status: todo
+Status: done
 Depends on: none
 Tester: yes, a regression pass over existing table behaviour
 
@@ -621,3 +621,4 @@ Test steps:
 - [x] T2 A page that fails to load is never overwritten
 - [x] T3 Text boxes don't vanish while dragged
 - [x] T4 Rename and safely delete themes
+- [x] T5 Table code split and selection in the store

@@ -1,0 +1,454 @@
+"use client";
+
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent as ReactKeyboardEvent,
+} from "react";
+import { HTMLContainer, stopEventPropagation, useEditor as useTldrawEditor, useIsEditing } from "@tldraw/tldraw";
+import { useAppStore } from "@/stores/appStore";
+import { cellKey } from "@/lib/tables/formula";
+import {
+  MAX_COLUMNS,
+  MAX_ROWS,
+  TABLE_GUTTER_WIDTH,
+  TABLE_HEADER_HEIGHT,
+  getCellDisplay,
+  span,
+  toTsv,
+  type Axis,
+  type Pos,
+} from "@/lib/tables/grid";
+import {
+  clearRanges,
+  deleteLinesAt,
+  insertLine as insertLineAction,
+  pasteText,
+  setCellValue,
+} from "@/lib/tables/actions";
+import { suppressReenterEditAfterEndingSession } from "../RichTextTool";
+import type { TableShape } from "../TableShape";
+import { AddLineButtons } from "./AddLineButtons";
+import { TableContextMenu } from "./TableContextMenu";
+import { TableGrid, gutterStyle } from "./TableGrid";
+import { startDragSelect, startMove, startResize, type MoveDrop } from "./gridDrag";
+import { useTableSelection } from "./useTableSelection";
+
+export function TableShapeComponent({ shape }: { shape: TableShape }) {
+  const editor = useTldrawEditor();
+  const isEditing = useIsEditing(shape.id);
+  const gridRef = useRef<HTMLDivElement>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
+  const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
+  const dragCleanupRef = useRef<(() => void) | null>(null);
+  const [moveDrop, setMoveDrop] = useState<MoveDrop | null>(null);
+  const [editingCell, setEditingCell] = useState<(Pos & { value: string }) | null>(null);
+  // Set while Escape or a commit key is closing the input, so its blur doesn't commit again.
+  const closingInputRef = useRef(false);
+
+  const { colWidths, rowHeights, cells } = shape.props;
+  const cols = colWidths.length;
+  const rows = rowHeights.length;
+  const displayCell = getCellDisplay(cells, cols, rows);
+
+  const sel = useTableSelection(shape.id, cols, rows, isEditing);
+  const {
+    clamp,
+    selected,
+    focused,
+    range,
+    multi,
+    allRanges,
+    inSelection,
+    lineSelected,
+    selectedIndices,
+    setAnchor,
+    setAnchorRaw,
+    setFocus,
+    setMulti,
+    select,
+    toggleLine,
+  } = sel;
+
+  const hasInput = editingCell !== null;
+  useEffect(() => {
+    if (!isEditing) {
+      setEditingCell(null);
+      setMenu(null);
+      return;
+    }
+    // A text box that was being edited can leave a destroyed Tiptap editor in the store.
+    const { activeEditor, setActiveEditor } = useAppStore.getState();
+    if (activeEditor?.isDestroyed) setActiveEditor(null);
+    if (hasInput) return;
+    // The Insert button or tldraw's container may take focus after the shape starts
+    // editing, so focus again on the next frame.
+    gridRef.current?.focus();
+    const frame = requestAnimationFrame(() => {
+      if (!inputRef.current) gridRef.current?.focus();
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [isEditing, hasInput]);
+
+  useEffect(() => {
+    if (!editingCell) return;
+    const input = inputRef.current;
+    if (!input) return;
+    input.focus();
+    input.setSelectionRange(input.value.length, input.value.length);
+    // Only when an edit starts.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [editingCell?.col, editingCell?.row]);
+
+  function startEdit(pos: Pos, initial?: string) {
+    closingInputRef.current = false;
+    select(pos);
+    setEditingCell({ ...pos, value: initial ?? cells[cellKey(pos.col, pos.row)] ?? "" });
+  }
+
+  function finishEdit(move: Pos | null, save: boolean) {
+    if (!editingCell || closingInputRef.current) return;
+    closingInputRef.current = true;
+    if (save) setCellValue(editor, shape.id, editingCell, editingCell.value);
+    setEditingCell(null);
+    if (move) select(move);
+    gridRef.current?.focus();
+  }
+
+  function insertLine(axis: Axis, after: boolean, atEnd = false) {
+    const lo = axis === "col" ? range.c0 : range.r0;
+    const hi = axis === "col" ? range.c1 : range.r1;
+    insertLineAction(editor, shape.id, axis, atEnd ? "end" : after ? hi + 1 : lo);
+    if (!after && !atEnd) {
+      const shift = (p: Pos): Pos => (axis === "col" ? { ...p, col: p.col + 1 } : { ...p, row: p.row + 1 });
+      setAnchorRaw(shift(selected));
+      setFocus(shift(focused));
+    }
+  }
+
+  function deleteLine(axis: Axis) {
+    if (deleteLinesAt(editor, shape.id, axis, selectedIndices(axis))) setMulti(null);
+  }
+
+  function copyRange(e: React.ClipboardEvent, cut: boolean) {
+    if (!isEditing || editingCell) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const axis = multi?.axis;
+    const tsv = axis
+      ? toTsv(
+          cells,
+          axis === "row" ? selectedIndices("row") : span(0, rows - 1),
+          axis === "col" ? selectedIndices("col") : span(0, cols - 1),
+        )
+      : toTsv(cells, span(range.r0, range.r1), span(range.c0, range.c1));
+    e.clipboardData.setData("text/plain", tsv);
+    if (cut) clearRanges(editor, shape.id, allRanges);
+  }
+
+  function pasteBlock(e: React.ClipboardEvent<HTMLDivElement>) {
+    if (!isEditing || editingCell) return;
+    e.stopPropagation();
+    const text = e.clipboardData.getData("text/plain");
+    if (!text) return;
+    e.preventDefault();
+    // Tests dispatch the event on a cell; a real paste targets the focused grid, so use the selection.
+    const targetCell = (e.target as HTMLElement).closest<HTMLElement>("[data-cell]");
+    const origin = targetCell
+      ? { col: Number(targetCell.dataset.col), row: Number(targetCell.dataset.row) }
+      : selected;
+    const pasted = pasteText(editor, shape.id, text, origin);
+    if (!pasted) return;
+    setAnchor(origin);
+    setFocus({ col: pasted.c1, row: pasted.r1 });
+  }
+
+  function beginMove(e: React.PointerEvent, handle: HTMLElement, axis: Axis) {
+    startMove({
+      editor,
+      shapeId: shape.id,
+      e,
+      handle,
+      axis,
+      start: axis === "col" ? range.c0 : range.r0,
+      end: axis === "col" ? range.c1 : range.r1,
+      setMoveDrop,
+      onMoved: (to, last) => {
+        if (axis === "col") {
+          setAnchor({ col: to, row: 0 });
+          setFocus({ col: last, row: rows - 1 });
+        } else {
+          setAnchor({ col: 0, row: to });
+          setFocus({ col: cols - 1, row: last });
+        }
+      },
+    });
+  }
+
+  // Stopping the capture-phase event keeps it from tldraw but also from descendants'
+  // React handlers, so cell, header and resize clicks are resolved here from the target.
+  function onGridPointerDown(e: React.PointerEvent<HTMLElement>) {
+    const target = e.target as HTMLElement;
+    const handle = target.closest<HTMLElement>("[data-resize]");
+    const header = target.closest<HTMLElement>("[data-header]");
+    const cell = target.closest<HTMLElement>("[data-cell]");
+    if (!isEditing) {
+      // A single press starts editing, except while a drawing tool is active.
+      const tool = editor.getCurrentToolId();
+      if (e.button !== 0 || (tool !== "select" && tool !== "rich-text") || !(header || cell)) return;
+      e.stopPropagation();
+      editor.select(shape.id);
+      editor.setEditingShape(shape.id);
+    } else {
+      e.stopPropagation();
+      if (handle && e.button === 0) {
+        startResize(editor, shape.id, e, handle);
+        return;
+      }
+    }
+    if (header) {
+      const kind = header.dataset.header;
+      const index = Number(header.dataset.index);
+      if (e.button === 2) {
+        // Right-clicking a header selects that line unless it is already inside the selection.
+        if (kind === "col" && !lineSelected("col", index)) {
+          setAnchor({ col: index, row: 0 });
+          setFocus({ col: index, row: rows - 1 });
+        } else if (kind === "row" && !lineSelected("row", index)) {
+          setAnchor({ col: 0, row: index });
+          setFocus({ col: cols - 1, row: index });
+        }
+        return;
+      }
+      if (e.button !== 0) return;
+      const toggleModifier = /Mac/i.test(navigator.platform) ? e.metaKey : e.ctrlKey;
+      if (toggleModifier && (kind === "col" || kind === "row")) {
+        toggleLine(kind, index);
+        gridRef.current?.focus();
+        return;
+      }
+      if (kind === "all") {
+        setAnchor({ col: 0, row: 0 });
+        setFocus({ col: cols - 1, row: rows - 1 });
+      } else if (kind === "col") {
+        const wasSelected =
+          isEditing && !multi && range.r0 === 0 && range.r1 === rows - 1 && index >= range.c0 && index <= range.c1;
+        if (wasSelected && !e.shiftKey) {
+          beginMove(e, header, "col");
+          return;
+        }
+        setAnchor({ col: e.shiftKey ? selected.col : index, row: 0 });
+        setFocus({ col: index, row: rows - 1 });
+      } else {
+        const wasSelected =
+          isEditing && !multi && range.c0 === 0 && range.c1 === cols - 1 && index >= range.r0 && index <= range.r1;
+        if (wasSelected && !e.shiftKey) {
+          beginMove(e, header, "row");
+          return;
+        }
+        setAnchor({ col: 0, row: e.shiftKey ? selected.row : index });
+        setFocus({ col: cols - 1, row: index });
+      }
+      gridRef.current?.focus();
+      return;
+    }
+    if (!cell || target.closest("input")) return;
+    const pos = { col: Number(cell.dataset.col), row: Number(cell.dataset.row) };
+    if (e.button === 2 && inSelection(pos)) return;
+    select(pos, e.button === 0 && e.shiftKey);
+    gridRef.current?.focus();
+    if (e.button === 0 && gridRef.current) {
+      dragCleanupRef.current?.();
+      dragCleanupRef.current = startDragSelect(pos, gridRef.current, setFocus, () => {
+        dragCleanupRef.current = null;
+      });
+    }
+  }
+
+  useEffect(() => () => dragCleanupRef.current?.(), []);
+
+  function onInputKeyDown(e: ReactKeyboardEvent<HTMLInputElement>) {
+    if (!editingCell) return;
+    if (e.key === "Enter") {
+      e.preventDefault();
+      finishEdit(clamp({ col: editingCell.col, row: editingCell.row + 1 }), true);
+    } else if (e.key === "Tab") {
+      e.preventDefault();
+      const dx = e.shiftKey ? -1 : 1;
+      finishEdit(clamp({ col: editingCell.col + dx, row: editingCell.row }), true);
+    } else if (e.key === "Escape") {
+      e.preventDefault();
+      finishEdit(null, false);
+    }
+  }
+
+  function onGridKeyDown(e: ReactKeyboardEvent<HTMLDivElement>) {
+    if (!isEditing || editingCell) return;
+    // Let undo, redo and other shortcuts through; Escape ends the shape's edit session.
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "a") {
+      setAnchor({ col: 0, row: 0 });
+      setFocus({ col: cols - 1, row: rows - 1 });
+      e.preventDefault();
+      return;
+    }
+    if (e.ctrlKey || e.metaKey || e.key === "Escape") return;
+    const moves: Record<string, Pos> = {
+      ArrowUp: { col: 0, row: -1 },
+      ArrowDown: { col: 0, row: 1 },
+      ArrowLeft: { col: -1, row: 0 },
+      ArrowRight: { col: 1, row: 0 },
+    };
+    const move = moves[e.key];
+    if (move) {
+      const from = e.shiftKey ? focused : selected;
+      select(clamp({ col: from.col + move.col, row: from.row + move.row }), e.shiftKey);
+    } else if (e.key === "Enter" || e.key === "F2") {
+      startEdit(selected);
+    } else if (e.key === "Tab") {
+      select(clamp({ col: selected.col + (e.shiftKey ? -1 : 1), row: selected.row }));
+    } else if (e.key === "Delete" || e.key === "Backspace") {
+      clearRanges(editor, shape.id, allRanges);
+    } else if (e.key.length === 1) {
+      startEdit(selected, e.key);
+    } else {
+      return;
+    }
+    e.preventDefault();
+  }
+
+  // The cells get these through refs so they stay stable and memoized cells skip re-rendering.
+  const latest = useRef({ startEdit, onInputKeyDown, finishEdit });
+  useLayoutEffect(() => {
+    latest.current = { startEdit, onInputKeyDown, finishEdit };
+  });
+  const cellHandlers = useMemo(
+    () => ({
+      onStartEdit: (col: number, row: number) => latest.current.startEdit({ col, row }),
+      onEditChange: (value: string) => setEditingCell((c) => c && { ...c, value }),
+      onEditKeyDown: (e: ReactKeyboardEvent<HTMLInputElement>) => latest.current.onInputKeyDown(e),
+      onEditBlur: () => latest.current.finishEdit(null, true),
+    }),
+    [],
+  );
+
+  const closeMenu = useCallback(() => setMenu(null), []);
+  function runMenuItem(run: () => void) {
+    setMenu(null);
+    run();
+    gridRef.current?.focus();
+  }
+
+  const interactive = isEditing ? stopEventPropagation : undefined;
+  const menuItems = [
+    { label: "Insert row above", run: () => insertLine("row", false), disabled: rows >= MAX_ROWS },
+    { label: "Insert row below", run: () => insertLine("row", true), disabled: rows >= MAX_ROWS },
+    { label: "Insert column left", run: () => insertLine("col", false), disabled: cols >= MAX_COLUMNS },
+    { label: "Insert column right", run: () => insertLine("col", true), disabled: cols >= MAX_COLUMNS },
+    { label: "Delete row", run: () => deleteLine("row"), disabled: selectedIndices("row").length >= rows },
+    { label: "Delete column", run: () => deleteLine("col"), disabled: selectedIndices("col").length >= cols },
+    { label: "Clear cells", run: () => clearRanges(editor, shape.id, allRanges), disabled: false },
+  ];
+
+  return (
+    <HTMLContainer id={shape.id}>
+      <div
+        ref={gridRef}
+        tabIndex={-1}
+        onKeyDown={(e) => {
+          onGridKeyDown(e);
+          const isSelectAll = (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "a";
+          const passesToTldraw = !editingCell && !isSelectAll && (e.ctrlKey || e.metaKey || e.key === "Escape");
+          if (isEditing && !passesToTldraw) e.stopPropagation();
+        }}
+        onKeyUp={isEditing ? (e) => e.stopPropagation() : undefined}
+        onCopy={(e) => copyRange(e, false)}
+        onCut={(e) => copyRange(e, true)}
+        onPaste={pasteBlock}
+        onContextMenu={(e) => {
+          if (!isEditing || !(e.target as HTMLElement).closest("[data-cell], [data-header]")) return;
+          e.preventDefault();
+          e.stopPropagation();
+          setMenu({ x: e.clientX, y: e.clientY });
+        }}
+        style={{
+          width: shape.props.w,
+          height: shape.props.h,
+          display: "grid",
+          gridTemplateColumns: `${TABLE_GUTTER_WIDTH}px ${colWidths.map((w) => `${w}px`).join(" ")}`,
+          gridTemplateRows: `${TABLE_HEADER_HEIGHT}px ${rowHeights.map((h) => `${h}px`).join(" ")}`,
+          pointerEvents: "all",
+          position: "relative",
+          background: "var(--background)",
+          color: "var(--foreground)",
+          border: isEditing ? "1px solid var(--ring)" : "1px solid var(--border)",
+          boxSizing: "border-box",
+          outline: "none",
+          fontSize: 13,
+          overflow: "hidden",
+          userSelect: "none",
+        }}
+      >
+        {/* Outside the capture wrapper, so tldraw sees the press and drags the shape. */}
+        <div
+          title="Drag to move table"
+          onPointerDown={(e) => {
+            if (isEditing && e.button === 0) {
+              editor.setEditingShape(null);
+              suppressReenterEditAfterEndingSession();
+            }
+          }}
+          style={{
+            position: "absolute",
+            top: 0,
+            left: 0,
+            right: 0,
+            height: 7,
+            zIndex: 2,
+            cursor: "grab",
+            background: isEditing ? "var(--ring)" : "color-mix(in srgb, var(--muted-foreground) 25%, transparent)",
+            opacity: isEditing ? 0.6 : 1,
+          }}
+        />
+        <div data-header="all" style={gutterStyle} />
+        <TableGrid
+          colWidths={colWidths}
+          rowHeights={rowHeights}
+          isEditing={isEditing}
+          displayCell={displayCell}
+          selected={selected}
+          inSelection={inSelection}
+          editingCell={editingCell}
+          inputRef={inputRef}
+          onPointerDownCapture={onGridPointerDown}
+          onTouchEndCapture={interactive}
+          {...cellHandlers}
+        />
+        {moveDrop && (
+          <div
+            style={{
+              position: "absolute",
+              background: "var(--ring)",
+              zIndex: 3,
+              pointerEvents: "none",
+              ...(moveDrop.axis === "col"
+                ? { left: TABLE_GUTTER_WIDTH + moveDrop.px - 1, top: 0, width: 2, height: "100%" }
+                : { top: TABLE_HEADER_HEIGHT + moveDrop.px - 1, left: 0, height: 2, width: "100%" }),
+            }}
+          />
+        )}
+      </div>
+      <AddLineButtons
+        w={shape.props.w}
+        h={shape.props.h}
+        cols={cols}
+        rows={rows}
+        onAdd={(axis) => insertLine(axis, true, true)}
+      />
+      {menu && <TableContextMenu position={menu} items={menuItems} onClose={closeMenu} onRun={runMenuItem} />}
+    </HTMLContainer>
+  );
+}
