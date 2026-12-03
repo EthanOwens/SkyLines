@@ -202,6 +202,14 @@ export function CanvasEditor({ note }: Props) {
   const tryApplyRemoteRef = useRef<() => void>(() => {});
   const titleInputRef = useRef<HTMLInputElement | null>(null);
   const [newerPage, setNewerPage] = useState<PageType | null>(null);
+  // The open page's snapshot couldn't be loaded; every save path is skipped so
+  // an older build can't overwrite data it can't read.
+  const loadFailedRef = useRef(false);
+  const [loadFailed, setLoadFailedState] = useState(false);
+  const setLoadFailed = (failed: boolean) => {
+    loadFailedRef.current = failed;
+    setLoadFailedState(failed);
+  };
   const setActiveCanvasEditor = useAppStore((s) => s.setActiveCanvasEditor);
   const router = useRouter();
   const searchParams = useSearchParams();
@@ -327,6 +335,7 @@ export function CanvasEditor({ note }: Props) {
   // autosave doesn't treat it as a user edit.
   function applyRemotePage(editor: Editor, remote: PageType) {
     const snapshot = remote.canvasData as TLEditorSnapshot | null;
+    if (!snapshot?.document && loadFailedRef.current) return;
     if (snapshot?.document) {
       try {
         editor.store.mergeRemoteChanges(() => editor.loadSnapshot({ document: snapshot.document }));
@@ -334,6 +343,10 @@ export function CanvasEditor({ note }: Props) {
         console.error("[CanvasEditor] Could not apply remote page", e);
         return;
       }
+    }
+    if (snapshot?.document && loadFailedRef.current) {
+      setLoadFailed(false);
+      editor.updateInstanceState({ isReadonly: useAppStore.getState().initialSync === "pending" });
     }
     lastSnapshotRef.current = JSON.stringify(editor.getSnapshot());
     lastUpdatedAtRef.current = remote.updatedAt;
@@ -398,7 +411,7 @@ export function CanvasEditor({ note }: Props) {
       // Dirty rows are this device's own writes.
       if (remote.dirty || remote.updatedAt <= lastUpdatedAtRef.current) return;
       const liveEditor = editorRef.current;
-      if (liveEditor && sameDocument(remote.canvasData, liveEditor.getSnapshot())) {
+      if (liveEditor && !loadFailedRef.current && sameDocument(remote.canvasData, liveEditor.getSnapshot())) {
         lastUpdatedAtRef.current = remote.updatedAt;
         return;
       }
@@ -479,11 +492,21 @@ export function CanvasEditor({ note }: Props) {
 
       // The page's snapshot is the source of truth. An old note with Tiptap
       // content and no canvasData is wrapped into a RichTextShape below.
+      setLoadFailed(false);
       if (page.canvasData) {
+        // A failed loadSnapshot leaves the store cleared and without an
+        // instance record, so restore the valid empty document taken here.
+        const emptySnapshot = editor.getSnapshot();
         try {
           editor.loadSnapshot(page.canvasData as TLEditorSnapshot);
-        } catch {
-          // Snapshot incompatible — start fresh
+        } catch (e) {
+          console.error(`[CanvasEditor] Could not load page ${page.id}`, e);
+          setLoadFailed(true);
+          try {
+            editor.run(() => editor.loadSnapshot(emptySnapshot), { history: "ignore" });
+          } catch (restoreError) {
+            console.error(`[CanvasEditor] Could not reset editor for page ${page.id}`, restoreError);
+          }
         }
       } else if (
         note.content &&
@@ -502,7 +525,8 @@ export function CanvasEditor({ note }: Props) {
         lastSnapshotRef.current = JSON.stringify(snapshot);
         void updatePage(page.id, { canvasData: snapshot as unknown as object });
       }
-      lastSnapshotRef.current = JSON.stringify(editor.getSnapshot());
+      // Nothing is saved for a failed page, so there is no baseline to compare.
+      lastSnapshotRef.current = loadFailedRef.current ? null : JSON.stringify(editor.getSnapshot());
       lastUpdatedAtRef.current = page.updatedAt;
       currentPageIdRef.current = page.id;
       remoteCandidateRef.current = null;
@@ -511,7 +535,9 @@ export function CanvasEditor({ note }: Props) {
       // Read-only until the first server data has landed, so a stale device
       // can't edit old content.
       const syncReadonly = () =>
-        editor.updateInstanceState({ isReadonly: useAppStore.getState().initialSync === "pending" });
+        editor.updateInstanceState({
+          isReadonly: loadFailedRef.current || useAppStore.getState().initialSync === "pending",
+        });
       syncReadonly();
       const stopReadonlyWatcher = useAppStore.subscribe((state, prev) => {
         if (state.initialSync !== prev.initialSync) syncReadonly();
@@ -520,6 +546,7 @@ export function CanvasEditor({ note }: Props) {
       // Persists only when the document differs from what was last loaded or
       // saved.
       const saveIfChanged = () => {
+        if (loadFailedRef.current) return;
         const snapshot = editor.getSnapshot();
         const serialized = JSON.stringify(snapshot);
         if (serialized === lastSnapshotRef.current) return;
@@ -546,6 +573,7 @@ export function CanvasEditor({ note }: Props) {
       // Text boxes that aren't being edited have no editor to convert old
       // data: pictures, so do it here.
       void (async () => {
+        if (loadFailedRef.current) return;
         let changed = false;
         for (const shape of editor.getCurrentPageShapes()) {
           const content = (shape.props as { content?: unknown }).content;
@@ -563,7 +591,7 @@ export function CanvasEditor({ note }: Props) {
           editor.store.put([{ ...asset, props: { ...asset.props, src: "asset:" + (await saveDataUrl(src)) } } as typeof asset]);
           changed = true;
         }
-        if (changed) {
+        if (changed && !loadFailedRef.current) {
           const snapshot = editor.getSnapshot();
           lastSnapshotRef.current = JSON.stringify(snapshot);
           await updatePage(page.id, { canvasData: snapshot as unknown as object });
@@ -589,6 +617,7 @@ export function CanvasEditor({ note }: Props) {
 
       const unlisten = editor.store.listen(
         () => {
+          if (loadFailedRef.current) return;
           if (saveTimer.current) clearTimeout(saveTimer.current);
           pendingSaveRef.current = true;
           saveTimer.current = setTimeout(() => {
@@ -658,6 +687,15 @@ export function CanvasEditor({ note }: Props) {
           }}
         />
       </div>
+      {loadFailed && (
+        <div
+          role="alert"
+          className="shrink-0 border-b border-border bg-destructive/10 px-4 py-1.5 text-sm text-foreground"
+        >
+          This page couldn&apos;t be opened. It may have been saved by a newer version of
+          SkyLines. Update this computer, then reopen it.
+        </div>
+      )}
       {newerPage && (
         <div className="flex shrink-0 items-center gap-3 border-b border-border bg-muted px-4 py-1.5 text-sm text-foreground">
           <span>A newer version of this page is available</span>
