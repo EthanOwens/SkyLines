@@ -22,7 +22,7 @@ import {
 import { useAuthContext } from "@/components/AuthProvider";
 import { useAppStore } from "@/stores/appStore";
 import { applyTheme, clearThemeOverrides } from "@/lib/themes/apply";
-import { setSelectedThemeId as persistSelectedThemeId } from "@/lib/themes/selection";
+import { SYSTEM_THEME_ID, selectSystemTheme, selectTheme } from "@/lib/themes/selection";
 import { getSystemTheme, watchSystemThemeChanges } from "@/lib/themes/system";
 import { ThemeEditor } from "@/components/theme/ThemeEditor";
 import { SettingsDialog } from "@/components/settings/SettingsDialog";
@@ -35,7 +35,7 @@ import { copyBugReport } from "@/lib/bugReport";
 // following it. Stored as this sentinel rather than null so the effect below
 // can tell it apart from an explicit theme. Exported so AppShell can drop user
 // themes that reuse the id.
-export const SYSTEM_THEME_VALUE = "__system__";
+export const SYSTEM_THEME_VALUE = SYSTEM_THEME_ID;
 
 // Mounts for a signed-in user inside the app shell (the top bar, or the top
 // right of the notebook picker), so the only account action is Sign out. The engine doesn't track a last-synced time, so sync
@@ -58,7 +58,6 @@ export function AccountMenu() {
   const initialSync = useAppStore((s) => s.initialSync);
   const availableThemes = useAppStore((s) => s.availableThemes);
   const selectedThemeId = useAppStore((s) => s.selectedThemeId);
-  const setSelectedThemeId = useAppStore((s) => s.setSelectedThemeId);
   const [themeEditorOpen, setThemeEditorOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [reportStatus, setReportStatus] = useState<"idle" | "copied" | "failed">("idle");
@@ -133,20 +132,12 @@ export function AccountMenu() {
   // keeps it in sync with the OS.
   function handleThemeChange(value: string) {
     if (value === SYSTEM_THEME_VALUE) {
-      clearThemeOverrides();
-      applyTheme(getSystemTheme());
-      persistSelectedThemeId(SYSTEM_THEME_VALUE);
-      setSelectedThemeId(SYSTEM_THEME_VALUE);
+      selectSystemTheme();
       return;
     }
 
     const theme = availableThemes.find((t) => t.id === value);
-    if (!theme) return;
-
-    clearThemeOverrides();
-    applyTheme(theme);
-    persistSelectedThemeId(theme.id);
-    setSelectedThemeId(theme.id);
+    if (theme) selectTheme(theme);
   }
 
   return (

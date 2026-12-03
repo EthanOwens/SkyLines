@@ -1,5 +1,13 @@
 // Per-device UI state in localStorage, deliberately not synced.
 
+import { useAppStore } from "@/stores/appStore";
+import { applyTheme, clearThemeOverrides } from "./apply";
+import { getSystemTheme } from "./system";
+import type { Theme } from "./types";
+
+// Stored instead of null so "System" is distinct from "nothing chosen yet".
+export const SYSTEM_THEME_ID = "__system__";
+
 const STORAGE_KEY = "skylines:selectedThemeId";
 
 /**
@@ -38,4 +46,20 @@ export function setSelectedThemeId(id: string | null): void {
   } catch {
     // localStorage unavailable/full/disabled - nothing meaningful to do.
   }
+}
+
+// Clears old overrides first so a theme that sets fewer variables leaves none
+// behind.
+export function selectTheme(theme: Theme): void {
+  clearThemeOverrides();
+  applyTheme(theme);
+  setSelectedThemeId(theme.id);
+  useAppStore.getState().setSelectedThemeId(theme.id);
+}
+
+export function selectSystemTheme(): void {
+  clearThemeOverrides();
+  applyTheme(getSystemTheme());
+  setSelectedThemeId(SYSTEM_THEME_ID);
+  useAppStore.getState().setSelectedThemeId(SYSTEM_THEME_ID);
 }

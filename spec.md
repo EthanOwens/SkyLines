@@ -122,7 +122,7 @@ Test steps:
 
 ### T4 Rename and safely delete themes
 
-Status: todo
+Status: done
 Depends on: none
 Tester: yes, theme files and the list are observable; the rename input needs real focus, so typing may be partly manual
 
@@ -620,3 +620,4 @@ Test steps:
 - [x] T1 Edits survive switching pages
 - [x] T2 A page that fails to load is never overwritten
 - [x] T3 Text boxes don't vanish while dragged
+- [x] T4 Rename and safely delete themes

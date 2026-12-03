@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Clipboard, Copy, FolderOpen, Plus, Trash2 } from "lucide-react";
+import { Clipboard, Copy, FolderOpen, Pencil, Plus, Trash2 } from "lucide-react";
 import { openPath } from "@tauri-apps/plugin-opener";
 import {
   Dialog,
@@ -31,6 +31,7 @@ import { Collapsible, CollapsibleTrigger, CollapsiblePanel } from "@/components/
 import { useAppStore } from "@/stores/appStore";
 import { BUILTIN_THEMES, LIGHT_THEME } from "@/lib/themes/builtin";
 import { applyNoteVariables, applyTheme } from "@/lib/themes/apply";
+import { SYSTEM_THEME_ID, selectSystemTheme, selectTheme } from "@/lib/themes/selection";
 import { getSystemTheme } from "@/lib/themes/system";
 import {
   defaultPalette,
@@ -50,9 +51,7 @@ import { SettingInfo, ThemeColorField, settingRowHighlightHandlers } from "./The
 import { NotePaletteGenerator } from "./NotePaletteGenerator";
 import { ThemePreview } from "./ThemePreview";
 
-// Duplicated from AccountMenu rather than imported: AccountMenu imports this
-// file, so importing back would be circular.
-const SYSTEM_THEME_VALUE = "__system__";
+const SYSTEM_THEME_VALUE = SYSTEM_THEME_ID;
 
 // A close or theme switch waiting on the unsaved-changes prompt. "close" covers
 // every way to dismiss the dialog; "switch" is picking another theme while the
@@ -72,6 +71,8 @@ interface UndoSnapshot {
   unsavedNewTheme: Theme | null;
   availableThemes: Theme[];
   restoreFile?: Theme;
+  // Set by deleting the active theme, which switched the app to System.
+  restoreSelection?: string;
 }
 
 const MAX_UNDO_HISTORY = 50;
@@ -183,6 +184,14 @@ export function ThemeEditor({ open, onOpenChange }: ThemeEditorProps) {
   const [draftPalette, setDraftPalette] = useState<NotePaletteSettings>(defaultPalette);
 
   const [pendingAction, setPendingAction] = useState<PendingAction | null>(null);
+  const [deleteCandidate, setDeleteCandidate] = useState<Theme | null>(null);
+
+  const [renamingThemeId, setRenamingThemeId] = useState<string | null>(null);
+  const [renameValue, setRenameValue] = useState("");
+  const renameInputRef = useRef<HTMLInputElement>(null);
+  // Blur fires as the input unmounts after Enter or Escape; this stops it
+  // committing a second time.
+  const renameDoneRef = useRef(true);
 
   // In-memory copy for "Copy/Paste theme values" (not the OS clipboard).
   const [copiedVariables, setCopiedVariables] = useState<Partial<
@@ -234,6 +243,8 @@ export function ThemeEditor({ open, onOpenChange }: ThemeEditorProps) {
 
     setUnsavedNewTheme(null);
     setPendingAction(null);
+    setDeleteCandidate(null);
+    setRenamingThemeId(null);
     setCopiedVariables(null);
     setCopiedPalette(undefined);
     setHoveredKey(null);
@@ -345,7 +356,7 @@ export function ThemeEditor({ open, onOpenChange }: ThemeEditorProps) {
   }
 
   // Call right before any undoable change.
-  function pushUndoSnapshot(restoreFile?: Theme) {
+  function pushUndoSnapshot(restoreFile?: Theme, restoreSelection?: string) {
     // A delete/paste is pushing its own snapshot right now - any run of
     // same-key edit-coalescing tracked above no longer applies to whatever
     // edit happens next, even if it's to the same key as before this call.
@@ -357,6 +368,7 @@ export function ThemeEditor({ open, onOpenChange }: ThemeEditorProps) {
       unsavedNewTheme,
       availableThemes: [...availableThemes],
       restoreFile,
+      restoreSelection,
     });
     if (undoHistoryRef.current.length > MAX_UNDO_HISTORY) {
       undoHistoryRef.current.shift();
@@ -391,6 +403,11 @@ export function ThemeEditor({ open, onOpenChange }: ThemeEditorProps) {
     setDraftPalette(snapshot.draftPalette);
     setUnsavedNewTheme(snapshot.unsavedNewTheme);
     setAvailableThemes(snapshot.availableThemes);
+
+    if (snapshot.restoreSelection) {
+      const restored = snapshot.availableThemes.find((t) => t.id === snapshot.restoreSelection);
+      if (restored) selectTheme(restored);
+    }
   }
 
   const editingTheme = themeList.find((t) => t.id === editingThemeId);
@@ -535,10 +552,21 @@ export function ThemeEditor({ open, onOpenChange }: ThemeEditorProps) {
   async function handleDeleteTheme(theme: Theme) {
     if (BUILTIN_THEMES.some((b) => b.id === theme.id)) return;
 
-    pushUndoSnapshot(theme);
+    const wasActive = useAppStore.getState().selectedThemeId === theme.id;
+    pushUndoSnapshot(theme, wasActive ? theme.id : undefined);
 
     await deleteThemeFile(theme.id);
 
+    const refreshedThemes = await reloadThemes();
+
+    if (wasActive) selectSystemTheme();
+
+    if (editingThemeId === theme.id) {
+      loadThemeForEditing(refreshedThemes.find((t) => t.id !== theme.id));
+    }
+  }
+
+  async function reloadThemes(): Promise<Theme[]> {
     const { themes: userThemes } = await loadThemes();
     const usableUserThemes = userThemes.filter(
       (t) => t.id !== SYSTEM_THEME_VALUE && !BUILTIN_THEMES.some((b) => b.id === t.id),
@@ -546,10 +574,60 @@ export function ThemeEditor({ open, onOpenChange }: ThemeEditorProps) {
     const refreshedThemes = [...BUILTIN_THEMES, ...usableUserThemes];
     setAvailableThemes(refreshedThemes);
     setUserThemesLoaded(true);
+    return refreshedThemes;
+  }
 
-    if (editingThemeId === theme.id) {
-      loadThemeForEditing(refreshedThemes.find((t) => t.id !== theme.id));
+  function startRename(theme: Theme) {
+    renameDoneRef.current = false;
+    setRenameValue(theme.name);
+    setRenamingThemeId(theme.id);
+    // Waits for the menu to close, which otherwise takes focus back.
+    setTimeout(() => {
+      renameInputRef.current?.focus();
+      renameInputRef.current?.select();
+    }, 10);
+  }
+
+  function cancelRename() {
+    renameDoneRef.current = true;
+    setRenamingThemeId(null);
+  }
+
+  // Saves only the name, from the on-disk theme, so unsaved color edits in the
+  // draft aren't written.
+  async function commitRename(theme: Theme) {
+    if (renameDoneRef.current) return;
+    renameDoneRef.current = true;
+    setRenamingThemeId(null);
+
+    const name = renameValue.trim();
+    if (!name || name === theme.name) return;
+
+    if (unsavedNewTheme?.id === theme.id) {
+      setUnsavedNewTheme({ ...unsavedNewTheme, name });
+      return;
     }
+
+    const savedTheme = availableThemes.find((t) => t.id === theme.id);
+    if (!savedTheme || BUILTIN_THEMES.some((b) => b.id === savedTheme.id)) return;
+
+    pushUndoSnapshot(savedTheme);
+    await saveTheme({ ...savedTheme, name });
+    await reloadThemes();
+  }
+
+  // Saves right away like fork-on-save; not undoable, since undo can't remove
+  // the file.
+  async function handleDuplicateTheme(theme: Theme) {
+    const copy: Theme = {
+      ...theme,
+      id: crypto.randomUUID(),
+      name: `${theme.name} (Copy)`,
+      variables: { ...theme.variables },
+    };
+    await saveTheme(copy);
+    const refreshedThemes = await reloadThemes();
+    if (!isDraftDirty()) loadThemeForEditing(refreshedThemes.find((t) => t.id === copy.id));
   }
 
   async function handleConfirmSave() {
@@ -609,43 +687,93 @@ export function ThemeEditor({ open, onOpenChange }: ThemeEditorProps) {
                   const isActive = theme.id === editingThemeId;
                   const isBuiltin = BUILTIN_THEMES.some((b) => b.id === theme.id);
                   const isUnsaved = unsavedNewTheme?.id === theme.id;
+                  const isRenaming = renamingThemeId === theme.id;
+                  const rowClass = `truncate rounded-md px-2 py-1.5 text-left text-sm transition-colors ${
+                    isActive
+                      ? "bg-sidebar-accent text-sidebar-foreground"
+                      : "text-sidebar-foreground hover:bg-sidebar-accent"
+                  }`;
                   return (
                     <ContextMenu key={theme.id}>
                       <ContextMenuTrigger
                         render={
-                          <button
-                            type="button"
-                            onClick={() => requestLoadTheme(theme)}
-                            className={`truncate rounded-md px-2 py-1.5 text-left text-sm transition-colors ${
-                              isActive
-                                ? "bg-sidebar-accent text-sidebar-foreground"
-                                : "text-sidebar-foreground hover:bg-sidebar-accent"
-                            }`}
-                          >
-                            {theme.name}
-                          </button>
+                          isRenaming ? (
+                            <div data-theme-row={theme.id} className={rowClass}>
+                              <input
+                                ref={renameInputRef}
+                                data-theme-rename-input=""
+                                className="w-full bg-transparent text-sm outline-none"
+                                value={renameValue}
+                                autoFocus
+                                onChange={(e) => setRenameValue(e.target.value)}
+                                onBlur={(e) => {
+                                  // The closing menu hands focus to its highlighted item.
+                                  const to = e.relatedTarget as HTMLElement | null;
+                                  if (to?.closest('[data-slot="dropdown-menu-content"]')) {
+                                    e.currentTarget.focus();
+                                    return;
+                                  }
+                                  void commitRename(theme);
+                                }}
+                                onKeyDown={(e) => {
+                                  if (e.key === "Enter") void commitRename(theme);
+                                  if (e.key === "Escape") cancelRename();
+                                  e.stopPropagation();
+                                }}
+                                onClick={(e) => e.stopPropagation()}
+                              />
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              data-theme-row={theme.id}
+                              onClick={() => requestLoadTheme(theme)}
+                              className={rowClass}
+                            >
+                              {theme.name}
+                            </button>
+                          )
                         }
                       />
-                      <DropdownMenuContent align="start" className="w-44">
-                        <DropdownMenuItem onClick={() => handleCopyTheme(theme)}>
+                      {/* No focus return on close: it would blur the rename input. */}
+                      <DropdownMenuContent align="start" className="w-44" finalFocus={false}>
+                        <DropdownMenuItem
+                          data-theme-menu-item="copy"
+                          onClick={() => handleCopyTheme(theme)}
+                        >
                           <Copy className="mr-2 h-4 w-4" /> Copy theme values
                         </DropdownMenuItem>
                         <DropdownMenuItem
+                          data-theme-menu-item="paste"
                           disabled={!copiedVariables}
                           onClick={() => requestPasteTheme(theme)}
                         >
                           <Clipboard className="mr-2 h-4 w-4" /> Paste theme values
                         </DropdownMenuItem>
+                        <DropdownMenuSeparator />
+                        {isBuiltin ? (
+                          <DropdownMenuItem
+                            data-theme-menu-item="duplicate"
+                            onClick={() => void handleDuplicateTheme(theme)}
+                          >
+                            <Copy className="mr-2 h-4 w-4" /> Duplicate
+                          </DropdownMenuItem>
+                        ) : (
+                          <DropdownMenuItem
+                            data-theme-menu-item="rename"
+                            onClick={() => startRename(theme)}
+                          >
+                            <Pencil className="mr-2 h-4 w-4" /> Rename
+                          </DropdownMenuItem>
+                        )}
                         {!isBuiltin && !isUnsaved && (
-                          <>
-                            <DropdownMenuSeparator />
-                            <DropdownMenuItem
-                              variant="destructive"
-                              onClick={() => void handleDeleteTheme(theme)}
-                            >
-                              <Trash2 className="mr-2 h-4 w-4" /> Delete
-                            </DropdownMenuItem>
-                          </>
+                          <DropdownMenuItem
+                            data-theme-menu-item="delete"
+                            variant="destructive"
+                            onClick={() => setDeleteCandidate(theme)}
+                          >
+                            <Trash2 className="mr-2 h-4 w-4" /> Delete
+                          </DropdownMenuItem>
                         )}
                       </DropdownMenuContent>
                     </ContextMenu>
@@ -800,6 +928,36 @@ export function ThemeEditor({ open, onOpenChange }: ThemeEditorProps) {
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      <AlertDialog
+        open={deleteCandidate !== null}
+        onOpenChange={(next) => {
+          if (!next) setDeleteCandidate(null);
+        }}
+      >
+        <AlertDialogContent data-theme-delete-dialog="">
+          <AlertDialogHeader>
+            <AlertDialogTitle>Delete theme</AlertDialogTitle>
+            <AlertDialogDescription>
+              {`Delete theme "${deleteCandidate?.name ?? ""}"? This can't be undone once the editor is closed.`}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel data-theme-delete-cancel="">Cancel</AlertDialogCancel>
+            <AlertDialogAction
+              variant="destructive"
+              data-theme-delete-confirm=""
+              onClick={() => {
+                const theme = deleteCandidate;
+                setDeleteCandidate(null);
+                if (theme) void handleDeleteTheme(theme);
+              }}
+            >
+              Delete
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
 
       {/* Shown instead of closing or switching while the draft is dirty. */}
       <AlertDialog open={pendingAction !== null} onOpenChange={(next) => { if (!next) handleConfirmCancel(); }}>
