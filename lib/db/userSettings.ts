@@ -87,12 +87,17 @@ export async function getDirtyUserSettings(userId: string): Promise<UserSettings
 }
 
 /** Uses the same timestamp as the Firestore write. */
-export async function markUserSettingsSynced(userId: string, syncedAt: number): Promise<void> {
+export async function markUserSettingsSynced(
+  userId: string,
+  syncedAt: number,
+  pushedUpdatedAt: number,
+): Promise<void> {
   const db = await getDb();
-  await db.execute(`UPDATE ${TABLE} SET dirty = 0, synced_at = $1 WHERE user_id = $2`, [
-    syncedAt,
-    userId,
-  ]);
+  // Only clears dirty if the row wasn't edited while the push was in flight.
+  await db.execute(
+    `UPDATE ${TABLE} SET dirty = 0, synced_at = $1 WHERE user_id = $2 AND COALESCE(updated_at, 0) = $3`,
+    [syncedAt, userId, pushedUpdatedAt],
+  );
 }
 
 export type RemoteUserSettingsData = UserSettingsValues & {

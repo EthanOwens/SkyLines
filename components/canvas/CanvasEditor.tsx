@@ -524,6 +524,13 @@ export function CanvasEditor({ note }: Props) {
         const serialized = JSON.stringify(snapshot);
         if (serialized === lastSnapshotRef.current) return;
         lastSnapshotRef.current = serialized;
+        // Synchronous so a page remount before the DB write finishes loads
+        // this snapshot, not the one from when the note was opened.
+        setPages(
+          useAppStore
+            .getState()
+            .pages.map((p) => (p.id === page.id ? { ...p, canvasData: snapshot as unknown as object } : p)),
+        );
         void updatePage(page.id, { canvasData: snapshot as unknown as object })
           .then(() => getPageRowById(page.id, page.userId))
           .then((row) => {

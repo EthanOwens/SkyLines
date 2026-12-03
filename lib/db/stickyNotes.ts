@@ -76,11 +76,12 @@ export async function getDirtyStickyNotes(userId: string): Promise<StickyNote[]>
 }
 
 /** Uses the same timestamp as the Firestore write. */
-export async function markStickyNoteSynced(id: string, syncedAt: number): Promise<void> {
+export async function markStickyNoteSynced(id: string, syncedAt: number, pushedUpdatedAt: number): Promise<void> {
   const db = await getDb();
+  // Only clears dirty if the row wasn't edited while the push was in flight.
   await db.execute(
-    `UPDATE ${TABLE} SET dirty = 0, synced_at = $1 WHERE id = $2`,
-    [syncedAt, id],
+    `UPDATE ${TABLE} SET dirty = 0, synced_at = $1 WHERE id = $2 AND updated_at = $3`,
+    [syncedAt, id, pushedUpdatedAt],
   );
 }
 

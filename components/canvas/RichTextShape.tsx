@@ -436,7 +436,8 @@ function RichTextShapeComponent({ shape }: { shape: RichTextShape }) {
     wasEditingRef.current = isEditing;
 
     if (!tiptapEditor) return;
-    tiptapEditor.setEditable(isEditing);
+    // No update emit: onUpdate would write lastEditedAt on every mount.
+    tiptapEditor.setEditable(isEditing, false);
 
     if (isEditing) {
       // tldraw only sets the editing shape id; it can't focus the Tiptap
@@ -501,7 +502,7 @@ function RichTextShapeComponent({ shape }: { shape: RichTextShape }) {
     const current = JSON.stringify(tiptapEditor.getJSON());
     const incoming = JSON.stringify(shape.props.content ?? "");
     if (current !== incoming) {
-      tiptapEditor.commands.setContent((shape.props.content as object) ?? "");
+      tiptapEditor.commands.setContent((shape.props.content as object) ?? "", { emitUpdate: false });
     }
   }, [shape.props.content, tiptapEditor]);
 

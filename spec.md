@@ -56,7 +56,7 @@ Turn canvas tables into a real everyday spreadsheet: a Table ribbon tab and tidi
 
 ### T1 Edits survive switching pages
 
-Status: todo
+Status: done
 Depends on: none
 Tester: yes, the stored snapshot and the canvas contents after a page switch are observable
 
@@ -617,3 +617,4 @@ Test steps:
 ## Progress
 
 <!-- /kit:dev-loop adds one line here per finished task, in the same commit as the task. -->
+- [x] T1 Edits survive switching pages

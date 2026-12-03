@@ -122,7 +122,7 @@ async function pushRows<T extends { id: string; updatedAt: number }>(
   rows: T[],
   toDoc: (row: T, updatedAt: number) => object,
   nameOf: (row: T) => string,
-  markSynced: (id: string, syncedAt: number) => Promise<unknown>,
+  markSynced: (id: string, syncedAt: number, pushedUpdatedAt: number) => Promise<unknown>,
 ): Promise<SyncFailure[]> {
   const failures: SyncFailure[] = [];
   for (const row of rows) {
@@ -144,7 +144,7 @@ async function pushRows<T extends { id: string; updatedAt: number }>(
       }
       throw err;
     }
-    await markSynced(row.id, Date.now());
+    await markSynced(row.id, Date.now(), row.updatedAt);
   }
   return failures;
 }

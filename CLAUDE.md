@@ -24,7 +24,7 @@ Behaviour is tested in the running app through the Tauri MCP server (`.mcp.json`
 - **Test account only.** The app must be signed in as `dev@skylines.local` (the login page's dev-login button). Check first: the account menu in the top bar shows the signed-in email. If it shows any other account, stop and ask. Never sign in or out yourself. Everything created in the app syncs to Firestore under that account.
 - **Windows:** `main`, `sticky-<id>` (sticky note pop-outs) and `image-editor-<id>`. Pass the label as `windowId` to the webview tools.
 - **Tools:** find elements with `webview_dom_snapshot` or `webview_find_element`, act with `webview_interact` and `webview_keyboard`, and take evidence with `webview_screenshot`.
-- **Clean up** notes, sticky notes and windows you created. Never edit or delete anything you didn't create, and never quit the app.
+- **Clean up** notes, sticky notes and windows you created. Never edit or delete anything you didn't create, and never quit the app. Never pick a note to delete by its sidebar position (sidebar order isn't creation order): find its row by note id (e.g. the `note` prop on the row's React fiber), then confirm in SQLite that `deleted_at` is set on your note's id and no other.
 - **Out of reach:** the system tray, the native menu bar, the global shortcut, OS dialogs and other apps. Those steps stay manual.
 
 ### Precondition
