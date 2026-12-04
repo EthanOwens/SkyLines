@@ -4,7 +4,8 @@
 import type { Editor, TLShapeId } from "@tldraw/tldraw";
 import type { TableShape } from "@/components/canvas/TableShape";
 import { useAppStore } from "@/stores/appStore";
-import { cellKey } from "./formula.ts";
+import { clipSourceFor, forgetClipSource } from "./clipSource.ts";
+import { cellKey, shiftFormula } from "./formula.ts";
 import {
   MAX_COLUMNS,
   MAX_ROWS,
@@ -105,9 +106,15 @@ export function deleteLinesAt(editor: Editor, shapeId: TLShapeId, axis: Axis, in
 
 // Pastes parsed text with its top-left at `origin`, growing the grid as needed.
 // Returns the pasted range, or null when the table is gone.
+// Formulas shift by the offset from where the text was copied; a cut moves them unchanged,
+// and text from outside a table is pasted as is.
 export function pasteText(editor: Editor, shapeId: TLShapeId, text: string, origin: Pos): Range | null {
   const latest = editor.getShape<TableShape>(shapeId);
   if (!latest) return null;
+  const source = clipSourceFor(text);
+  const dRows = source && !source.cut ? origin.row - source.origin.row : 0;
+  const dCols = source && !source.cut ? origin.col - source.origin.col : 0;
+  if (source?.cut) forgetClipSource();
   const block = parseTsv(text);
   const blockCols = Math.max(...block.map((line) => line.length));
   const needCols = Math.min(MAX_COLUMNS, origin.col + blockCols);
@@ -126,7 +133,7 @@ export function pasteText(editor: Editor, shapeId: TLShapeId, text: string, orig
       const r = origin.row + dr;
       if (c >= MAX_COLUMNS || r >= MAX_ROWS) return;
       if (value === "") delete next[cellKey(c, r)];
-      else next[cellKey(c, r)] = value;
+      else next[cellKey(c, r)] = shiftFormula(value, dRows, dCols);
     });
   });
   applyGrid(editor, shapeId, withSize({ ...grid, cells: next }), "paste into table");

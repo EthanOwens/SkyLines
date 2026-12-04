@@ -1,6 +1,6 @@
 // Run with: node scripts/test-formula.mjs
 import assert from "node:assert/strict";
-import { createCellDisplay, rewriteFormulaRefs, usesVolatileFunctions } from "../lib/tables/formula.ts";
+import { createCellDisplay, cycleRefAt, rewriteFormulaRefs, shiftFormula,usesVolatileFunctions } from "../lib/tables/formula.ts";
 import { deleteLines, getCellDisplay, insertLines, moveLines, toTsv } from "../lib/tables/grid.ts";
 import { decimalsPatch, formatCellValue } from "../lib/tables/format.ts";
 import { applyBorders, patchStyles, presetColors, presetFor, tableStyleFor } from "../lib/tables/styles.ts";
@@ -113,6 +113,27 @@ assert.equal(rewriteFormulaRefs('="say ""A1"""&A1', shiftRow), '="say ""A1"""&A2
 assert.equal(rewriteFormulaRefs("=IF(a1>1,B2,0)", shiftRow), "=IF(A2>1,B3,0)");
 assert.equal(rewriteFormulaRefs("=FOO(1)+A0", shiftRow), "=FOO(1)+A0");
 assert.equal(rewriteFormulaRefs('=A1&"x', shiftRow), '=A2&"x');
+
+// Fixed references.
+assert.equal(rewriteFormulaRefs("=$A$1+A$1+$A1", shiftRow), "=$A$2+A$2+$A2");
+assert.equal(rewriteFormulaRefs("=SUM($A$1:B2)", shiftRow), "=SUM($A$2:B3)");
+assert.equal(rewriteFormulaRefs("=$A$1", () => null), "=#REF!");
+assert.equal(f("=$B$1+B$2+$B3", { B1: "1", B2: "2", B3: "4" }), "7");
+assert.equal(f("=SUM($B$1:$B$2)", { B1: "1", B2: "2" }), "3");
+assert.equal(f("=$SUM(1)"), "#ERROR!");
+assert.equal(shiftFormula("=A1+$A$1", 1, 0), "=A2+$A$1");
+assert.equal(shiftFormula("=A1+$A$1", 0, 1), "=B1+$A$1");
+assert.equal(shiftFormula("=A$1+$A1", 2, 2), "=C$1+$A3");
+assert.equal(shiftFormula("=A1", -1, 0), "=#REF!");
+assert.equal(shiftFormula("=$A1", 0, -1), "=$A1");
+assert.equal(shiftFormula('="A1"&A1', 1, 0), '="A1"&A2');
+assert.equal(shiftFormula("plain", 1, 1), "plain");
+assert.deepEqual(cycleRefAt("=A1+B2", 3), { text: "=$A$1+B2", caret: 5 });
+assert.equal(cycleRefAt("=$A$1", 2)?.text, "=A$1");
+assert.equal(cycleRefAt("=A$1", 2)?.text, "=$A1");
+assert.equal(cycleRefAt("=$A1", 4)?.text, "=A1");
+assert.equal(cycleRefAt("=A1+5", 4), null);
+assert.equal(cycleRefAt("A1", 1), null);
 
 // Types, comparisons and logic.
 assert.equal(f('=IF(A2>10,"big","small")', { A2: "15" }), "big");

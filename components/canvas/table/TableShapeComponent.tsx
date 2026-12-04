@@ -11,7 +11,8 @@ import {
 } from "react";
 import { HTMLContainer, stopEventPropagation, useEditor as useTldrawEditor, useIsEditing } from "@tldraw/tldraw";
 import { useAppStore } from "@/stores/appStore";
-import { cellKey, usesVolatileFunctions } from "@/lib/tables/formula";
+import { rememberClipSource } from "@/lib/tables/clipSource";
+import { cellKey, cycleRefAt, usesVolatileFunctions } from "@/lib/tables/formula";
 import { NUMBER_FORMATS } from "@/lib/tables/format";
 import {
   MAX_COLUMNS,
@@ -171,17 +172,28 @@ export function TableShapeComponent({ shape }: { shape: TableShape }) {
       : toTsv(cells, span(range.r0, range.r1), span(range.c0, range.c1), merges);
   }
 
+  // Records the copy's top-left cell so pasting can shift formulas; returns the text to put on the clipboard.
+  function copiedText(cut: boolean) {
+    const axis = multi?.axis;
+    const origin = axis
+      ? { col: axis === "col" ? selectedIndices("col")[0] : 0, row: axis === "row" ? selectedIndices("row")[0] : 0 }
+      : { col: range.c0, row: range.r0 };
+    const text = selectionTsv();
+    rememberClipSource(text, origin, cut);
+    return text;
+  }
+
   function copyRange(e: React.ClipboardEvent, cut: boolean) {
     if (!isEditing || editingCell) return;
     e.preventDefault();
     e.stopPropagation();
-    e.clipboardData.setData("text/plain", selectionTsv());
+    e.clipboardData.setData("text/plain", copiedText(cut));
     if (cut) clearRanges(editor, shape.id, allRanges);
   }
 
   async function copyFromMenu(cut: boolean) {
     const { writeText } = await import("@tauri-apps/plugin-clipboard-manager");
-    await writeText(selectionTsv());
+    await writeText(copiedText(cut));
     if (cut) clearRanges(editor, shape.id, allRanges);
   }
 
@@ -328,6 +340,13 @@ export function TableShapeComponent({ shape }: { shape: TableShape }) {
     } else if (e.key === "Escape") {
       e.preventDefault();
       finishEdit(null, false);
+    } else if (e.key === "F4") {
+      const input = e.currentTarget;
+      const cycled = cycleRefAt(input.value, input.selectionStart ?? input.value.length);
+      e.preventDefault();
+      if (!cycled) return;
+      setEditingCell({ ...editingCell, value: cycled.text });
+      requestAnimationFrame(() => input.setSelectionRange(cycled.caret, cycled.caret));
     }
   }
 

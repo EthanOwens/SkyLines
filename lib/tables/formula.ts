@@ -47,7 +47,7 @@ const isErr = (v: unknown): v is FormulaErr => typeof v === "object" && v !== nu
 type Token = { s: number; e: number } & (
   | { t: "num"; v: number }
   | { t: "str"; v: string }
-  | { t: "ref"; col: number; row: number }
+  | { t: "ref"; col: number; row: number; colAbs: boolean; rowAbs: boolean }
   | { t: "name"; v: string }
   | { t: "err" }
   | { t: "op"; v: string }
@@ -91,17 +91,24 @@ function tokenize(src: string, lenient = false): Token[] {
       }
       i += m[0].length;
       tokens.push({ t: "num", v: Number(m[0]), s, e: i });
-    } else if (/[A-Za-z]/.test(ch)) {
-      const m = /^[A-Za-z]+[0-9]*/.exec(src.slice(i));
-      const word = m![0].toUpperCase();
-      i += word.length;
+    } else if (/[A-Za-z$]/.test(ch)) {
+      // `$` before the column and/or row pins that part of a reference.
+      const m = /^(\$?)([A-Za-z]+)(?:(\$)(\d+)|(\d*))/.exec(src.slice(i));
+      const colAbs = !!m?.[1];
+      const rowAbs = !!m?.[3];
+      const word = m ? (m[2] + (m[4] ?? m[5])).toUpperCase() : "";
+      if (m) i += m[0].length;
       const cell = /^([A-Z]+)(\d+)$/.exec(word);
       const pos = cell && src[i] !== "(" ? parseCellKey(word) : null;
-      if (cell && src[i] !== "(" && (!pos || pos.row < 0)) {
+      if (!m || ((colAbs || rowAbs) && (!cell || src[i] === "("))) {
+        if (!lenient) throw new FormulaError("#ERROR!");
+        if (!m) i++;
+        else tokens.push({ t: "name", v: word, s, e: i });
+      } else if (cell && src[i] !== "(" && (!pos || pos.row < 0)) {
         if (!lenient) throw new FormulaError("#REF!");
         tokens.push({ t: "name", v: word, s, e: i });
       } else if (pos) {
-        tokens.push({ t: "ref", ...pos, s, e: i });
+        tokens.push({ t: "ref", ...pos, colAbs, rowAbs, s, e: i });
       } else {
         tokens.push({ t: "name", v: word, s, e: i });
       }
@@ -750,15 +757,49 @@ export function createCellDisplay(cells: CellMap, cols: number, rows: number) {
 
 // Rewrites cell references in a stored formula. `map` returns the new position, or
 // null when the referenced cell no longer exists (the reference becomes #REF!).
-export function rewriteFormulaRefs(text: string, map: (pos: CellPos) => CellPos | null): string {
+// `$` markers are kept; `map` also sees which parts are pinned.
+export type RefPos = CellPos & { colAbs: boolean; rowAbs: boolean };
+
+export function rewriteFormulaRefs(text: string, map: (pos: RefPos) => CellPos | null): string {
   if (!text.startsWith("=")) return text;
   let out = "=";
   let last = 1;
   for (const tok of tokenize(text.slice(1), true)) {
     if (tok.t !== "ref") continue;
     const moved = map(tok);
-    out += text.slice(last, tok.s + 1) + (moved ? cellKey(moved.col, moved.row) : "#REF!");
+    const label = moved ? `${tok.colAbs ? "$" : ""}${columnLabel(moved.col)}${tok.rowAbs ? "$" : ""}${moved.row + 1}` : "#REF!";
+    out += text.slice(last, tok.s + 1) + label;
     last = tok.e + 1;
   }
   return out + text.slice(last);
+}
+
+// Moves the unpinned parts of every reference, like copying a formula to another cell.
+// A reference pushed off the grid becomes #REF!.
+export function shiftFormula(text: string, dRows: number, dCols: number): string {
+  if (dRows === 0 && dCols === 0) return text;
+  return rewriteFormulaRefs(text, (p) => {
+    const col = p.colAbs ? p.col : p.col + dCols;
+    const row = p.rowAbs ? p.row : p.row + dRows;
+    return col < 0 || row < 0 ? null : { col, row };
+  });
+}
+
+const REF_CYCLE = [
+  [false, false],
+  [true, true],
+  [false, true],
+  [true, false],
+] as const;
+
+// F4: advances the reference at the caret through A1, $A$1, A$1, $A1. Null when the caret
+// isn't on a reference of a formula.
+export function cycleRefAt(text: string, caret: number): { text: string; caret: number } | null {
+  if (!text.startsWith("=")) return null;
+  const tok = tokenize(text.slice(1), true).find((t) => t.t === "ref" && caret >= t.s + 1 && caret <= t.e + 1);
+  if (!tok || tok.t !== "ref") return null;
+  const at = REF_CYCLE.findIndex(([c, r]) => c === tok.colAbs && r === tok.rowAbs);
+  const [colAbs, rowAbs] = REF_CYCLE[(at + 1) % REF_CYCLE.length];
+  const label = `${colAbs ? "$" : ""}${columnLabel(tok.col)}${rowAbs ? "$" : ""}${tok.row + 1}`;
+  return { text: text.slice(0, tok.s + 1) + label + text.slice(tok.e + 1), caret: tok.s + 1 + label.length };
 }

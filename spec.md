@@ -329,7 +329,7 @@ Test steps:
 
 ### T13 Fixed references and formulas that shift when copied
 
-Status: todo
+Status: done
 Depends on: T11
 Tester: yes, pasted formula text is observable
 
@@ -629,3 +629,4 @@ Test steps:
 - [x] T10 Table styles
 - [x] T11 Formula engine: types, comparisons and logic
 - [x] T12 More formula functions
+- [x] T13 Fixed references and formulas that shift when copied
