@@ -20,6 +20,7 @@ import {
   type TLDefaultSizeStyle,
 } from "@tldraw/tldraw";
 import { resumeEditingWithRichTextTool, switchToToolExplicitly } from "@/components/canvas/RichTextTool";
+import { TableMergeConfirm } from "./TableMergeConfirm";
 import { TableTab } from "./TableTab";
 import { StickyNotesHome } from "@/components/sticky/StickyNotesHome";
 import { cn } from "@/lib/utils";
@@ -645,6 +646,7 @@ export function Ribbon() {
   return (
     <div className="flex h-24 flex-col border-b border-border bg-background">
       <StickyNotesHome open={stickyHomeOpen} onOpenChange={setStickyHomeOpen} />
+      <TableMergeConfirm />
       <div className="flex h-9 items-center gap-1 border-b border-border px-2">
         {tabs.map((tab) => (
           <button

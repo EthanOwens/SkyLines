@@ -2,6 +2,7 @@ import type { KeyboardEvent as ReactKeyboardEvent, Ref, TouchEventHandler } from
 import { cellKey, columnLabel } from "@/lib/tables/formula";
 import { formatCellValue } from "@/lib/tables/format";
 import type { Pos } from "@/lib/tables/grid";
+import { mergeAt, type Merge } from "@/lib/tables/merges";
 import type { CellStyle } from "@/lib/tables/styles";
 import { TableCell } from "./TableCell";
 
@@ -26,6 +27,7 @@ type TableGridProps = {
   isEditing: boolean;
   displayCell: (key: string) => string;
   styles: Record<string, CellStyle>;
+  merges: Merge[];
   selected: Pos;
   inSelection: (pos: Pos) => boolean;
   editingCell: (Pos & { value: string }) | null;
@@ -45,6 +47,7 @@ export function TableGrid({
   isEditing,
   displayCell,
   styles,
+  merges,
   selected,
   inSelection,
   editingCell,
@@ -57,11 +60,18 @@ export function TableGrid({
   onEditBlur,
 }: TableGridProps) {
   // Extra width an unwrapped, left-aligned cell's text may use: the empty cells to its right.
-  const spillFor = (c: number, r: number, style: CellStyle | undefined) => {
+  // `last` is the cell's last column, so a merge's own columns aren't counted.
+  const spillFor = (c: number, last: number, r: number, style: CellStyle | undefined) => {
     if (style?.wrap || (style?.hAlign ?? "left") !== "left" || displayCell(cellKey(c, r)) === "") return 0;
     let extra = 0;
-    for (let n = c + 1; n < colWidths.length; n++) {
-      if (displayCell(cellKey(n, r)) !== "" || (editingCell?.col === n && editingCell.row === r)) break;
+    for (let n = last + 1; n < colWidths.length; n++) {
+      if (
+        displayCell(cellKey(n, r)) !== "" ||
+        mergeAt(merges, n, r) ||
+        (editingCell?.col === n && editingCell.row === r)
+      ) {
+        break;
+      }
       extra += colWidths[n];
     }
     return extra;
@@ -93,10 +103,17 @@ export function TableGrid({
             )}
           </div>
           {colWidths.map((_, c) => {
+            const merge = mergeAt(merges, c, r);
+            // The merged cell is rendered once, at its top-left, spanning the covered cells.
+            if (merge && (merge.c0 !== c || merge.r0 !== r)) return null;
             const style = styles[cellKey(c, r)];
-            // Each shared edge is drawn once, by the cell above or to its left.
-            const right = style?.border?.right ?? styles[cellKey(c + 1, r)]?.border?.left;
-            const bottom = style?.border?.bottom ?? styles[cellKey(c, r + 1)]?.border?.top;
+            const lastCol = merge ? merge.c1 : c;
+            const lastRow = merge ? merge.r1 : r;
+            // Each shared edge is drawn once, by the cell above or to its left. A merge takes
+            // its right and bottom edges from the cells on its far side.
+            const right = styles[cellKey(lastCol, r)]?.border?.right ?? styles[cellKey(lastCol + 1, r)]?.border?.left;
+            const bottom =
+              styles[cellKey(c, lastRow)]?.border?.bottom ?? styles[cellKey(c, lastRow + 1)]?.border?.top;
             return (
               <TableCell
                 key={c}
@@ -108,7 +125,9 @@ export function TableGrid({
                 borderRight={right}
                 borderBottom={bottom}
                 borderLeft={c === 0 ? style?.border?.left : undefined}
-                spill={spillFor(c, r, style)}
+                spill={spillFor(c, lastCol, r, style)}
+                spanCols={lastCol - c + 1}
+                spanRows={lastRow - r + 1}
                 isSelected={isEditing && selected.col === c && selected.row === r}
                 inRange={isEditing && inSelection({ col: c, row: r })}
                 editValue={editingCell?.col === c && editingCell.row === r ? editingCell.value : null}

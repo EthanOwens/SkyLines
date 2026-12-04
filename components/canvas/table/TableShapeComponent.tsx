@@ -31,6 +31,7 @@ import {
   deleteAtSelection,
   insertAtSelection,
   insertLine as insertLineAction,
+  mergeSelection,
   pasteText,
   setBorders,
   setCellValue,
@@ -38,7 +39,9 @@ import {
   stepDecimals,
   toggleStyle,
   toggleWrap,
+  unmergeSelection,
 } from "@/lib/tables/actions";
+import { mergeAt, mergeTarget, removeMergesIn, type Merge } from "@/lib/tables/merges";
 import { NOTE_COLOR_SLOTS, getNotePaletteSize, noteColorVar } from "@/lib/colors/noteColors";
 import type { CellColor, CellStyle } from "@/lib/tables/styles";
 import { suppressReenterEditAfterEndingSession } from "../RichTextTool";
@@ -48,6 +51,8 @@ import { TableContextMenu, type TableMenuItem } from "./TableContextMenu";
 import { TableGrid, gutterStyle } from "./TableGrid";
 import { startDragSelect, startMove, startResize, type MoveDrop } from "./gridDrag";
 import { useTableSelection } from "./useTableSelection";
+
+const NO_MERGES: Merge[] = [];
 
 function styleShortcut(e: ReactKeyboardEvent) {
   if (!(e.ctrlKey || e.metaKey) || e.altKey) return null;
@@ -74,8 +79,9 @@ export function TableShapeComponent({ shape }: { shape: TableShape }) {
   const cols = colWidths.length;
   const rows = rowHeights.length;
   const displayCell = getCellDisplay(cells, cols, rows);
+  const merges = shape.props.settings.merges ?? NO_MERGES;
 
-  const sel = useTableSelection(shape.id, cols, rows, isEditing);
+  const sel = useTableSelection(shape.id, cols, rows, isEditing, merges);
   const {
     clamp,
     selected,
@@ -122,6 +128,14 @@ export function TableShapeComponent({ shape }: { shape: TableShape }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [editingCell?.col, editingCell?.row]);
 
+  // The cell one step away, leaving a merged cell by its far edge.
+  function step(from: Pos, dx: number, dy: number): Pos {
+    const m = mergeAt(merges, from.col, from.row);
+    const col = dx > 0 ? (m?.c1 ?? from.col) + 1 : dx < 0 ? (m?.c0 ?? from.col) - 1 : from.col;
+    const row = dy > 0 ? (m?.r1 ?? from.row) + 1 : dy < 0 ? (m?.r0 ?? from.row) - 1 : from.row;
+    return clamp({ col, row });
+  }
+
   function startEdit(pos: Pos, initial?: string) {
     closingInputRef.current = false;
     select(pos);
@@ -144,8 +158,9 @@ export function TableShapeComponent({ shape }: { shape: TableShape }) {
           cells,
           axis === "row" ? selectedIndices("row") : span(0, rows - 1),
           axis === "col" ? selectedIndices("col") : span(0, cols - 1),
+          merges,
         )
-      : toTsv(cells, span(range.r0, range.r1), span(range.c0, range.c1));
+      : toTsv(cells, span(range.r0, range.r1), span(range.c0, range.c1), merges);
   }
 
   function copyRange(e: React.ClipboardEvent, cut: boolean) {
@@ -298,11 +313,10 @@ export function TableShapeComponent({ shape }: { shape: TableShape }) {
     if (!editingCell) return;
     if (e.key === "Enter") {
       e.preventDefault();
-      finishEdit(clamp({ col: editingCell.col, row: editingCell.row + 1 }), true);
+      finishEdit(step(editingCell, 0, 1), true);
     } else if (e.key === "Tab") {
       e.preventDefault();
-      const dx = e.shiftKey ? -1 : 1;
-      finishEdit(clamp({ col: editingCell.col + dx, row: editingCell.row }), true);
+      finishEdit(step(editingCell, e.shiftKey ? -1 : 1, 0), true);
     } else if (e.key === "Escape") {
       e.preventDefault();
       finishEdit(null, false);
@@ -333,12 +347,11 @@ export function TableShapeComponent({ shape }: { shape: TableShape }) {
     };
     const move = moves[e.key];
     if (move) {
-      const from = e.shiftKey ? focused : selected;
-      select(clamp({ col: from.col + move.col, row: from.row + move.row }), e.shiftKey);
+      select(step(e.shiftKey ? focused : selected, move.col, move.row), e.shiftKey);
     } else if (e.key === "Enter" || e.key === "F2") {
       startEdit(selected);
     } else if (e.key === "Tab") {
-      select(clamp({ col: selected.col + (e.shiftKey ? -1 : 1), row: selected.row }));
+      select(step(selected, e.shiftKey ? -1 : 1, 0));
     } else if (e.key === "Delete" || e.key === "Backspace") {
       clearRanges(editor, shape.id, allRanges);
     } else if (e.key.length === 1) {
@@ -451,9 +464,14 @@ export function TableShapeComponent({ shape }: { shape: TableShape }) {
     checked: anchor[field] === value,
     run: () => applyStyle(editor, shape.id, { [field]: anchor[field] === value ? undefined : value }),
   });
+  const canMerge = mergeTarget(merges, range) !== null;
+  const canUnmerge = removeMergesIn(merges, allRanges).length !== merges.length;
   const formatMenu: TableMenuItem = {
     label: "Format",
     children: [
+      { label: "Merge cells", disabled: !canMerge, run: () => mergeSelection(editor, shape.id) },
+      { label: "Unmerge cells", disabled: !canUnmerge, run: () => unmergeSelection(editor, shape.id) },
+      { separator: true },
       { label: "Bold", checked: !!anchor.bold, run: () => toggleStyle(editor, shape.id, "bold") },
       { label: "Italic", checked: !!anchor.italic, run: () => toggleStyle(editor, shape.id, "italic") },
       { label: "Strikethrough", checked: !!anchor.strike, run: () => toggleStyle(editor, shape.id, "strike") },
@@ -579,6 +597,7 @@ export function TableShapeComponent({ shape }: { shape: TableShape }) {
           isEditing={isEditing}
           displayCell={displayCell}
           styles={styles}
+          merges={merges}
           selected={selected}
           inSelection={inSelection}
           editingCell={editingCell}

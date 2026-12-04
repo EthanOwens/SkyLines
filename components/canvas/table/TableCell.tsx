@@ -26,6 +26,9 @@ type TableCellProps = {
   borderLeft: BorderStyle | undefined;
   // Width of the empty cells to the right that this cell's text may overflow into.
   spill: number;
+  // Grid tracks covered; above 1 only for a merged cell.
+  spanCols: number;
+  spanRows: number;
   // Non-null only for the cell whose input is open.
   editValue: string | null;
   inputRef: Ref<HTMLInputElement>;
@@ -48,6 +51,8 @@ export const TableCell = memo(function TableCell({
   borderBottom,
   borderLeft,
   spill,
+  spanCols,
+  spanRows,
   editValue,
   inputRef,
   onStartEdit,
@@ -58,12 +63,14 @@ export const TableCell = memo(function TableCell({
   const fill = cellStyle?.fill ? cssColor(cellStyle.fill) : undefined;
   const wrap = !!cellStyle?.wrap;
   const hAlign = cellStyle?.hAlign ?? "left";
+  const merged = spanCols > 1 || spanRows > 1;
   const rangeTint = "color-mix(in srgb, var(--ring) 18%, transparent)";
   return (
     <div
       data-cell={cellKey(col, row)}
       data-col={col}
       data-row={row}
+      data-merge={merged ? `${spanCols}x${spanRows}` : undefined}
       data-border-top={borderTop}
       data-border-right={borderRight}
       data-border-bottom={borderBottom}
@@ -71,6 +78,9 @@ export const TableCell = memo(function TableCell({
       onDoubleClick={() => onStartEdit(col, row)}
       style={{
         position: "relative",
+        // Explicit placement, offset by the header track; other cells auto-place around it.
+        gridColumn: merged ? `${col + 2} / span ${spanCols}` : undefined,
+        gridRow: merged ? `${row + 2} / span ${spanRows}` : undefined,
         borderTop: edgeCss(borderTop, undefined),
         borderLeft: edgeCss(borderLeft, undefined),
         borderRight: edgeCss(borderRight, "1px solid var(--border)"),

@@ -18,6 +18,8 @@ import {
   MoveRight,
   PaintBucket,
   Strikethrough,
+  TableCellsMerge,
+  TableCellsSplit,
   Type,
   WrapText,
 } from "lucide-react";
@@ -38,6 +40,7 @@ import {
   deleteAtSelection,
   focusTableGrid,
   insertAtSelection,
+  mergeSelection,
   selectedIndices,
   selectionFor,
   setBorders,
@@ -46,10 +49,12 @@ import {
   tableGridElement,
   toggleStyle,
   toggleWrap,
+  unmergeSelection,
 } from "@/lib/tables/actions";
 import { cellKey } from "@/lib/tables/formula";
 import { NUMBER_FORMATS } from "@/lib/tables/format";
 import { MAX_COLUMNS, MAX_ROWS } from "@/lib/tables/grid";
+import { mergeTarget, removeMergesIn, type Merge } from "@/lib/tables/merges";
 import { DEFAULT_FONT_SIZE, FONT_SIZES, cssColor, type CellStyle } from "@/lib/tables/styles";
 import { useAppStore } from "@/stores/appStore";
 
@@ -112,12 +117,14 @@ function FormatButton({
   field,
   label,
   active,
+  disabled,
   onPress,
   children,
 }: {
   field: string;
   label: string;
   active: boolean;
+  disabled?: boolean;
   onPress: () => void;
   children: React.ReactNode;
 }) {
@@ -131,6 +138,7 @@ function FormatButton({
             className="h-7 w-7"
             aria-label={label}
             aria-pressed={active}
+            disabled={disabled}
             data-table-format={field}
             onMouseDown={(e) => e.preventDefault()}
             onClick={onPress}
@@ -246,11 +254,15 @@ function FormatGroup({
   editor,
   shapeId,
   style,
+  canMerge,
+  canUnmerge,
   act,
 }: {
   editor: Editor;
   shapeId: TLShapeId;
   style: CellStyle;
+  canMerge: boolean;
+  canUnmerge: boolean;
   act: (run: () => void) => () => void;
 }) {
   const align = (field: "hAlign" | "vAlign", value: "left" | "center" | "right" | "top" | "middle" | "bottom") =>
@@ -320,6 +332,12 @@ function FormatGroup({
       <FormatButton field="wrap" label="Wrap text" active={!!style.wrap} onPress={act(() => toggleWrap(editor, shapeId))}>
         <WrapText className="h-3.5 w-3.5" />
       </FormatButton>
+      <FormatButton field="merge" label="Merge cells" active={false} disabled={!canMerge} onPress={act(() => mergeSelection(editor, shapeId))}>
+        <TableCellsMerge className="h-3.5 w-3.5" />
+      </FormatButton>
+      <FormatButton field="unmerge" label="Unmerge cells" active={false} disabled={!canUnmerge} onPress={act(() => unmergeSelection(editor, shapeId))}>
+        <TableCellsSplit className="h-3.5 w-3.5" />
+      </FormatButton>
       <select
         aria-label="Number format"
         data-table-format="numFmt"
@@ -374,6 +392,13 @@ export function TableTab({ editor }: { editor: Editor }) {
     [editor, shapeId],
   );
 
+  const merges: readonly Merge[] =
+    useValue(
+      "table tab: merges",
+      () => (shapeId ? editor.getShape<TableShape>(shapeId)?.props.settings.merges : undefined),
+      [editor, shapeId],
+    ) ?? [];
+
   const sel = shapeId ? selectionFor(editor, shapeId) : null;
   if (!shapeId || !sel) {
     return <div className="flex items-center text-muted-foreground">No table selected.</div>;
@@ -388,7 +413,14 @@ export function TableTab({ editor }: { editor: Editor }) {
 
   return (
     <div className="flex items-stretch overflow-x-auto">
-      <FormatGroup editor={editor} shapeId={shapeId} style={styles?.[cellKey(sel.anchor.col, sel.anchor.row)] ?? {}} act={act} />
+      <FormatGroup
+        editor={editor}
+        shapeId={shapeId}
+        style={styles?.[cellKey(sel.anchor.col, sel.anchor.row)] ?? {}}
+        canMerge={mergeTarget(merges, sel.range) !== null}
+        canUnmerge={removeMergesIn(merges, sel.ranges).length !== merges.length}
+        act={act}
+      />
       <GroupDivider />
       <Group label="Cell type" />
       <GroupDivider />

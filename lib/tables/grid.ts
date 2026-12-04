@@ -2,6 +2,7 @@
 // .ts extension, no "@/" aliases, erasable TypeScript only.
 
 import { cellKey, createCellDisplay, parseCellKey, rewriteFormulaRefs } from "./formula.ts";
+import { deleteMerges, insertMerges, mergeAt, moveMerges, type Merge } from "./merges.ts";
 import type { CellStyle } from "./styles.ts";
 
 export const TABLE_GUTTER_WIDTH = 36;
@@ -23,6 +24,8 @@ export type Grid = {
   rowHeights: number[];
   cells: Record<string, string>;
   styles: Record<string, CellStyle>;
+  // Mirrors settings.merges; left undefined by callers that don't track merges.
+  merges?: Merge[];
 };
 export type GridWithSize = Grid & { w: number; h: number };
 
@@ -71,10 +74,11 @@ export function insertLines(grid: Grid, axis: Axis, at: number, count: number): 
     if (i < at) return p;
     return axis === "col" ? { col: p.col + count, row: p.row } : { col: p.col, row: p.row + count };
   });
+  const merges = grid.merges && insertMerges(grid.merges, axis, at, count);
   return withSize(
     axis === "col"
-      ? { colWidths: nextSizes, rowHeights: grid.rowHeights, cells, styles }
-      : { colWidths: grid.colWidths, rowHeights: nextSizes, cells, styles },
+      ? { colWidths: nextSizes, rowHeights: grid.rowHeights, cells, styles, merges }
+      : { colWidths: grid.colWidths, rowHeights: nextSizes, cells, styles, merges },
   );
 }
 
@@ -90,10 +94,11 @@ export function deleteLines(grid: Grid, axis: Axis, start: number, end: number):
     if (i <= end) return null;
     return axis === "col" ? { col: p.col - count, row: p.row } : { col: p.col, row: p.row - count };
   });
+  const merges = grid.merges && deleteMerges(grid.merges, axis, start, end);
   return withSize(
     axis === "col"
-      ? { colWidths: nextSizes, rowHeights: grid.rowHeights, cells, styles }
-      : { colWidths: grid.colWidths, rowHeights: nextSizes, cells, styles },
+      ? { colWidths: nextSizes, rowHeights: grid.rowHeights, cells, styles, merges }
+      : { colWidths: grid.colWidths, rowHeights: nextSizes, cells, styles, merges },
   );
 }
 
@@ -111,20 +116,28 @@ export function moveLines(grid: Grid, axis: Axis, start: number, end: number, to
     if (axis === "col") return { col: newIndex[p.col] ?? p.col, row: p.row };
     return { col: p.col, row: newIndex[p.row] ?? p.row };
   });
+  const merges = grid.merges && moveMerges(grid.merges, axis, (i) => newIndex[i] ?? i);
   return withSize(
     axis === "col"
-      ? { colWidths: nextSizes, rowHeights: grid.rowHeights, cells, styles }
-      : { colWidths: grid.colWidths, rowHeights: nextSizes, cells, styles },
+      ? { colWidths: nextSizes, rowHeights: grid.rowHeights, cells, styles, merges }
+      : { colWidths: grid.colWidths, rowHeights: nextSizes, cells, styles, merges },
   );
 }
 
 // Tab-separated rows; values with tabs, quotes or newlines are quoted like Excel does.
-export function toTsv(cells: Record<string, string>, rowIdx: number[], colIdx: number[]): string {
+// Cells covered by a merge, other than its top-left, copy as empty so the value appears once.
+export function toTsv(
+  cells: Record<string, string>,
+  rowIdx: number[],
+  colIdx: number[],
+  merges: readonly Merge[] = [],
+): string {
   const lines: string[] = [];
   for (const r of rowIdx) {
     const line: string[] = [];
     for (const c of colIdx) {
-      const value = cells[cellKey(c, r)] ?? "";
+      const m = mergeAt(merges, c, r);
+      const value = m && (m.c0 !== c || m.r0 !== r) ? "" : (cells[cellKey(c, r)] ?? "");
       line.push(/[\t\n\r"]/.test(value) ? `"${value.replace(/"/g, '""')}"` : value);
     }
     lines.push(line.join("\t"));

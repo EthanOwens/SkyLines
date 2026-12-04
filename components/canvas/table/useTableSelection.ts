@@ -2,11 +2,18 @@ import { useEffect } from "react";
 import type { TLShapeId } from "@tldraw/tldraw";
 import { useAppStore, type ActiveTable } from "@/stores/appStore";
 import { span, type Axis, type MultiSelection, type Pos, type Range } from "@/lib/tables/grid";
+import { expandToMerges, mergeAt, type Merge } from "@/lib/tables/merges";
 
 const ORIGIN: Pos = { col: 0, row: 0 };
 
 // Selection lives in the store's activeTable, owned by the table being edited.
-export function useTableSelection(shapeId: TLShapeId, cols: number, rows: number, isEditing: boolean) {
+export function useTableSelection(
+  shapeId: TLShapeId,
+  cols: number,
+  rows: number,
+  isEditing: boolean,
+  merges: readonly Merge[],
+) {
   const owned = useAppStore((s) => (s.activeTable?.shapeId === shapeId ? s.activeTable : null));
   const anchorPos = owned?.anchor ?? ORIGIN;
   const focusPos = owned?.focus ?? ORIGIN;
@@ -40,14 +47,17 @@ export function useTableSelection(shapeId: TLShapeId, cols: number, rows: number
     };
   }
   // Structural edits can shrink the grid under a stale selection.
-  const selected = clamp(anchorPos);
+  // A merge is one cell: the anchor snaps to its top-left and the range grows to cover it.
+  const anchorClamped = clamp(anchorPos);
+  const anchorMerge = mergeAt(merges, anchorClamped.col, anchorClamped.row);
+  const selected = anchorMerge ? { col: anchorMerge.c0, row: anchorMerge.r0 } : anchorClamped;
   const focused = clamp(focusPos);
-  const range: Range = {
+  const range: Range = expandToMerges(merges, {
     c0: Math.min(selected.col, focused.col),
     c1: Math.max(selected.col, focused.col),
     r0: Math.min(selected.row, focused.row),
     r1: Math.max(selected.row, focused.row),
-  };
+  });
 
   const setAnchorRaw = (anchor: Pos) => write({ anchor });
   const setFocus = (focus: Pos) => write({ focus });

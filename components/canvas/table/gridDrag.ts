@@ -1,6 +1,6 @@
 import type { Editor, TLShapeId } from "@tldraw/tldraw";
 import type { TableShape } from "../TableShape";
-import { applyGrid } from "@/lib/tables/actions";
+import { applyGrid, gridOf } from "@/lib/tables/actions";
 import { cellKey } from "@/lib/tables/formula";
 import { MIN_COL_WIDTH, MIN_ROW_HEIGHT, moveLines, sum, withSize, type Axis, type Pos } from "@/lib/tables/grid";
 
@@ -105,7 +105,7 @@ export function startMove({ editor, shapeId, e, handle, axis, start, end, setMov
     if (to === start) return;
     const current = editor.getShape<TableShape>(shapeId);
     if (!current) return;
-    applyGrid(editor, shapeId, moveLines(current.props, axis, start, end, to), `move table ${axis}`);
+    applyGrid(editor, shapeId, moveLines(gridOf(current.props), axis, start, end, to), `move table ${axis}`);
     onMoved(to, to + (end - start));
   };
   handle.addEventListener("pointermove", onMove);

@@ -21,11 +21,28 @@ import {
   type Range,
 } from "./grid.ts";
 import { decimalsPatch } from "./format.ts";
+import { addMerge, expandToMerges, hasHiddenContent, mergeAt, mergeTarget, removeMergesIn, type Merge } from "./merges.ts";
 import { applyBorders, patchStyles, type BorderMode, type CellStyle, type StylePatch } from "./styles.ts";
 
+// The grid helpers track merges next to the sizes and cells; they live in settings.
+export function gridOf(props: TableShape["props"]): Grid {
+  return { ...props, merges: props.settings.merges ?? [] };
+}
+
+function settingsWithMerges(settings: TableShape["props"]["settings"], merges: Merge[]) {
+  const { merges: _old, ...rest } = settings;
+  return merges.length ? { ...rest, merges } : rest;
+}
+
 export function applyGrid(editor: Editor, shapeId: TLShapeId, next: GridWithSize, label: string) {
+  const { merges, ...props } = next;
+  const latest = editor.getShape<TableShape>(shapeId);
   editor.markHistoryStoppingPoint(label);
-  editor.updateShape<TableShape>({ id: shapeId, type: "table", props: next });
+  editor.updateShape<TableShape>({
+    id: shapeId,
+    type: "table",
+    props: merges && latest ? { ...props, settings: settingsWithMerges(latest.props.settings, merges) } : props,
+  });
 }
 
 export function setCellValue(editor: Editor, shapeId: TLShapeId, pos: Pos, value: string) {
@@ -60,7 +77,7 @@ export function insertLine(editor: Editor, shapeId: TLShapeId, axis: Axis, at: n
   const latest = editor.getShape<TableShape>(shapeId);
   if (!latest) return;
   const size = axis === "col" ? latest.props.colWidths.length : latest.props.rowHeights.length;
-  applyGrid(editor, shapeId, insertLines(latest.props, axis, at === "end" ? size : at, 1), `insert table ${axis}`);
+  applyGrid(editor, shapeId, insertLines(gridOf(latest.props), axis, at === "end" ? size : at, 1), `insert table ${axis}`);
 }
 
 // Returns false when nothing was deleted (it would remove every line).
@@ -76,7 +93,7 @@ export function deleteLinesAt(editor: Editor, shapeId: TLShapeId, axis: Axis, in
     if (last && last[1] === i - 1) last[1] = i;
     else groups.push([i, i]);
   }
-  let grid: Grid = latest.props;
+  let grid: Grid = gridOf(latest.props);
   for (const [start, end] of groups.reverse()) {
     const next = deleteLines(grid, axis, start, end);
     if (!next) return false;
@@ -95,7 +112,7 @@ export function pasteText(editor: Editor, shapeId: TLShapeId, text: string, orig
   const blockCols = Math.max(...block.map((line) => line.length));
   const needCols = Math.min(MAX_COLUMNS, origin.col + blockCols);
   const needRows = Math.min(MAX_ROWS, origin.row + block.length);
-  let grid: Grid = latest.props;
+  let grid: Grid = gridOf(latest.props);
   if (needCols > grid.colWidths.length) {
     grid = insertLines(grid, "col", grid.colWidths.length, needCols - grid.colWidths.length);
   }
@@ -133,16 +150,19 @@ export function selectionFor(editor: Editor, shapeId: TLShapeId) {
     col: Math.max(0, Math.min(cols - 1, p.col)),
     row: Math.max(0, Math.min(rows - 1, p.row)),
   });
-  const anchor = clamp(table.anchor);
+  const merges = shape.props.settings.merges ?? [];
+  const clamped = clamp(table.anchor);
+  const anchorMerge = mergeAt(merges, clamped.col, clamped.row);
+  const anchor = anchorMerge ? { col: anchorMerge.c0, row: anchorMerge.r0 } : clamped;
   const focus = clamp(table.focus);
-  const range: Range = {
+  const range = expandToMerges(merges, {
     c0: Math.min(anchor.col, focus.col),
     c1: Math.max(anchor.col, focus.col),
     r0: Math.min(anchor.row, focus.row),
     r1: Math.max(anchor.row, focus.row),
-  };
+  });
   const ranges = table.multi ? [...table.multi.ranges, range] : [range];
-  return { table, anchor, focus, range, ranges, cols, rows };
+  return { table, anchor, focus, range, ranges, cols, rows, merges };
 }
 
 export function selectedIndices(ranges: Range[], axis: Axis) {
@@ -227,6 +247,65 @@ export function setBorders(editor: Editor, shapeId: TLShapeId, mode: BorderMode)
     id: shapeId,
     type: "table",
     props: { styles: applyBorders(latest.props.styles, sel.ranges, mode, sel.cols, sel.rows) },
+  });
+}
+
+export function performMerge(editor: Editor, shapeId: TLShapeId, range: Range) {
+  const latest = editor.getShape<TableShape>(shapeId);
+  if (!latest) return;
+  const cells = { ...latest.props.cells };
+  const styles = { ...latest.props.styles };
+  for (let r = range.r0; r <= range.r1; r++) {
+    for (let c = range.c0; c <= range.c1; c++) {
+      if (c === range.c0 && r === range.r0) continue;
+      const key = cellKey(c, r);
+      delete cells[key];
+      // Covered cells keep only their borders, which the merged cell draws on its edges.
+      const border = styles[key]?.border;
+      if (border) styles[key] = { border };
+      else delete styles[key];
+    }
+  }
+  const merges = addMerge(latest.props.settings.merges ?? [], range);
+  editor.markHistoryStoppingPoint("merge table cells");
+  editor.updateShape<TableShape>({
+    id: shapeId,
+    type: "table",
+    props: { cells, styles, settings: settingsWithMerges(latest.props.settings, merges) },
+  });
+  const table = useAppStore.getState().activeTable;
+  if (table?.shapeId === shapeId) {
+    const origin = { col: range.c0, row: range.r0 };
+    useAppStore.getState().setActiveTable({ ...table, anchor: origin, focus: origin, multi: null });
+  }
+}
+
+// Merges the selection. When other cells hold content it asks first, through the store.
+export function mergeSelection(editor: Editor, shapeId: TLShapeId) {
+  const sel = selectionFor(editor, shapeId);
+  const latest = editor.getShape<TableShape>(shapeId);
+  if (!sel || !latest) return;
+  const target = mergeTarget(sel.merges, sel.range);
+  if (!target) return;
+  if (hasHiddenContent(latest.props.cells, target, cellKey)) {
+    useAppStore.getState().setMergeRequest({ shapeId, range: target });
+  } else {
+    performMerge(editor, shapeId, target);
+  }
+}
+
+export function unmergeSelection(editor: Editor, shapeId: TLShapeId) {
+  const sel = selectionFor(editor, shapeId);
+  const latest = editor.getShape<TableShape>(shapeId);
+  if (!sel || !latest) return;
+  const before = latest.props.settings.merges ?? [];
+  const merges = removeMergesIn(before, sel.ranges);
+  if (merges.length === before.length) return;
+  editor.markHistoryStoppingPoint("unmerge table cells");
+  editor.updateShape<TableShape>({
+    id: shapeId,
+    type: "table",
+    props: { settings: settingsWithMerges(latest.props.settings, merges) },
   });
 }
 

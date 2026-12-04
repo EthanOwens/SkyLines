@@ -239,7 +239,7 @@ Test steps:
 
 ### T9 Merge cells
 
-Status: todo
+Status: done
 Depends on: T8
 Tester: yes, merged spans are observable in the grid and stored settings
 
@@ -625,3 +625,4 @@ Test steps:
 - [x] T6 Table ribbon tab and nested right-click menus
 - [x] T7 Cell styling: text, alignment and fill
 - [x] T8 Number formats, wrap text and borders
+- [x] T9 Merge cells

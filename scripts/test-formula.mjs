@@ -1,9 +1,20 @@
 // Run with: node scripts/test-formula.mjs
 import assert from "node:assert/strict";
 import { createCellDisplay, rewriteFormulaRefs } from "../lib/tables/formula.ts";
-import { deleteLines, insertLines } from "../lib/tables/grid.ts";
+import { deleteLines, insertLines, moveLines, toTsv } from "../lib/tables/grid.ts";
 import { decimalsPatch, formatCellValue } from "../lib/tables/format.ts";
 import { applyBorders, patchStyles } from "../lib/tables/styles.ts";
+import {
+  addMerge,
+  deleteMerges,
+  expandToMerges,
+  hasHiddenContent,
+  insertMerges,
+  mergeAt,
+  mergeTarget,
+  moveMerges,
+  removeMergesIn,
+} from "../lib/tables/merges.ts";
 
 function show(cells, key = "Z", cols = 5, rows = 6) {
   return createCellDisplay(cells, cols, rows)(key);
@@ -83,5 +94,51 @@ assert.equal(thick.C2.border.right, "thick");
 assert.equal(applyBorders({}, [range], "all", 5, 5).B2.border.right, "thin");
 assert.deepEqual(applyBorders(outside, [{ c0: 0, c1: 4, r0: 0, r1: 4 }], "none", 5, 5), {});
 assert.equal(Object.keys(applyBorders({}, [{ c0: 0, c1: 0, r0: 0, r1: 0 }], "outside", 1, 1)).length, 1);
+
+const m = (c0, r0, c1, r1) => ({ c0, r0, c1, r1 });
+const title = [m(0, 0, 2, 0)];
+assert.deepEqual(mergeAt(title, 1, 0), title[0]);
+assert.equal(mergeAt(title, 3, 0), undefined);
+assert.equal(mergeAt(title, 1, 1), undefined);
+assert.deepEqual(addMerge([], m(0, 0, 2, 0)), title);
+assert.deepEqual(addMerge([], m(1, 1, 1, 1)), []);
+assert.deepEqual(addMerge(title, m(1, 0, 3, 1)), [m(1, 0, 3, 1)]);
+assert.deepEqual(expandToMerges(title, m(2, 0, 3, 0)), m(0, 0, 3, 0));
+assert.deepEqual(expandToMerges([m(0, 0, 1, 1), m(1, 1, 2, 2)], m(0, 0, 0, 0)), m(0, 0, 2, 2));
+assert.equal(mergeTarget(title, m(1, 0, 1, 0)), null);
+assert.deepEqual(mergeTarget(title, m(2, 0, 3, 0)), m(0, 0, 3, 0));
+assert.deepEqual(mergeTarget([], m(0, 0, 1, 0)), m(0, 0, 1, 0));
+assert.deepEqual(removeMergesIn(title, [m(2, 0, 2, 0)]), []);
+assert.deepEqual(removeMergesIn(title, [m(0, 1, 2, 1)]), title);
+assert.equal(hasHiddenContent({ A1: "x" }, m(0, 0, 2, 0), (c, r) => `${"ABC"[c]}${r + 1}`), false);
+assert.equal(hasHiddenContent({ A1: "x", C1: "y" }, m(0, 0, 2, 0), (c, r) => `${"ABC"[c]}${r + 1}`), true);
+
+// Column insert between A and B widens A1:C1; at or before its first column it shifts it.
+assert.deepEqual(insertMerges(title, "col", 1, 1), [m(0, 0, 3, 0)]);
+assert.deepEqual(insertMerges(title, "col", 0, 1), [m(1, 0, 3, 0)]);
+assert.deepEqual(insertMerges(title, "col", 3, 1), title);
+assert.deepEqual(insertMerges(title, "row", 0, 2), [m(0, 2, 2, 2)]);
+// Deleting row 1 removes it; deleting a column inside shrinks; the first column removes it.
+assert.deepEqual(deleteMerges(title, "row", 0, 0), []);
+assert.deepEqual(deleteMerges(title, "row", 1, 1), title);
+assert.deepEqual(deleteMerges(title, "col", 1, 1), [m(0, 0, 1, 0)]);
+assert.deepEqual(deleteMerges(title, "col", 0, 0), []);
+assert.deepEqual(deleteMerges(title, "col", 1, 2), []);
+assert.deepEqual(deleteMerges([m(2, 0, 4, 1)], "col", 0, 0), [m(1, 0, 3, 1)]);
+assert.deepEqual(deleteMerges([m(0, 0, 3, 0)], "col", 2, 5), [m(0, 0, 1, 0)]);
+// Moving lines keeps a merge only if its lines stay together in order.
+const swap01 = (i) => [1, 0, 2, 3][i];
+assert.deepEqual(moveMerges(title, "col", swap01), []);
+assert.deepEqual(moveMerges(title, "row", swap01), [m(0, 1, 2, 1)]);
+assert.deepEqual(moveMerges([m(2, 0, 3, 0)], "col", swap01), [m(2, 0, 3, 0)]);
+assert.deepEqual(moveMerges(title, "col", (i) => i + 1), [m(1, 0, 3, 0)]);
+
+const mergeGrid = { colWidths: [50, 50, 50], rowHeights: [20, 20], cells: { A1: "Title" }, styles: {}, merges: title };
+assert.deepEqual(insertLines(mergeGrid, "col", 1, 1).merges, [m(0, 0, 3, 0)]);
+assert.deepEqual(deleteLines(mergeGrid, "row", 0, 0).merges, []);
+assert.deepEqual(moveLines(mergeGrid, "row", 0, 0, 1).merges, [m(0, 1, 2, 1)]);
+assert.equal(insertLines({ ...mergeGrid, merges: undefined }, "col", 1, 1).merges, undefined);
+assert.equal(toTsv({ A1: "Title", B1: "hidden" }, [0], [0, 1, 2], title), "Title		");
+assert.equal(toTsv({ A1: "Title" }, [0], [0, 1, 2]), "Title		");
 
 console.log("formula tests passed");
