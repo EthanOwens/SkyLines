@@ -17,6 +17,9 @@ type TableCellProps = {
   row: number;
   display: string;
   cellStyle: CellStyle | undefined;
+  // From the table style; the cell's own fill and bold take precedence.
+  tableFill: string | undefined;
+  tableBold: boolean | undefined;
   isSelected: boolean;
   inRange: boolean;
   // Resolved edge styles; undefined draws the default gridline (or nothing on top/left).
@@ -44,6 +47,8 @@ export const TableCell = memo(function TableCell({
   row,
   display,
   cellStyle,
+  tableFill,
+  tableBold,
   isSelected,
   inRange,
   borderTop,
@@ -60,7 +65,7 @@ export const TableCell = memo(function TableCell({
   onEditKeyDown,
   onEditBlur,
 }: TableCellProps) {
-  const fill = cellStyle?.fill ? cssColor(cellStyle.fill) : undefined;
+  const fill = cellStyle?.fill ? cssColor(cellStyle.fill) : tableFill;
   const wrap = !!cellStyle?.wrap;
   const hAlign = cellStyle?.hAlign ?? "left";
   const merged = spanCols > 1 || spanRows > 1;
@@ -90,7 +95,7 @@ export const TableCell = memo(function TableCell({
         display: "flex",
         alignItems: V_ALIGN[cellStyle?.vAlign ?? "middle"],
         justifyContent: H_ALIGN[hAlign],
-        fontWeight: cellStyle?.bold ? 700 : undefined,
+        fontWeight: cellStyle?.bold || tableBold ? 700 : undefined,
         fontStyle: cellStyle?.italic ? "italic" : undefined,
         textDecoration: cellStyle?.strike ? "line-through" : undefined,
         color: cellStyle?.color ? cssColor(cellStyle.color) : undefined,

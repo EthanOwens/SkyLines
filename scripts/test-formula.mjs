@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { createCellDisplay, rewriteFormulaRefs } from "../lib/tables/formula.ts";
 import { deleteLines, insertLines, moveLines, toTsv } from "../lib/tables/grid.ts";
 import { decimalsPatch, formatCellValue } from "../lib/tables/format.ts";
-import { applyBorders, patchStyles } from "../lib/tables/styles.ts";
+import { applyBorders, patchStyles, presetColors, presetFor, tableStyleFor } from "../lib/tables/styles.ts";
 import {
   addMerge,
   deleteMerges,
@@ -140,5 +140,20 @@ assert.deepEqual(moveLines(mergeGrid, "row", 0, 0, 1).merges, [m(0, 1, 2, 1)]);
 assert.equal(insertLines({ ...mergeGrid, merges: undefined }, "col", 1, 1).merges, undefined);
 assert.equal(toTsv({ A1: "Title", B1: "hidden" }, [0], [0, 1, 2], title), "Title		");
 assert.equal(toTsv({ A1: "Title" }, [0], [0, 1, 2]), "Title		");
+
+// Table styles: header on row 1, stripes alternate from row 2, presets fall back to the first.
+assert.deepEqual(tableStyleFor({}, 0), {});
+assert.deepEqual(tableStyleFor({ headerRow: true }, 1), {});
+assert.equal(tableStyleFor({ headerRow: true }, 0).bold, true);
+assert.equal(tableStyleFor({ headerRow: true }, 0).fill, presetColors(undefined).header);
+const striped = { striped: true, stylePreset: "note-3" };
+assert.equal(tableStyleFor(striped, 1).fill, presetColors("note-3").stripeA);
+assert.equal(tableStyleFor(striped, 2).fill, presetColors("note-3").stripeB);
+assert.equal(tableStyleFor(striped, 3).fill, tableStyleFor(striped, 1).fill);
+assert.notEqual(tableStyleFor(striped, 1).fill, tableStyleFor(striped, 2).fill);
+assert.equal(tableStyleFor({ ...striped, headerRow: true }, 0).bold, true);
+assert.equal(tableStyleFor({ ...striped, headerRow: true }, 1).fill, presetColors("note-3").stripeA);
+assert.equal(presetFor("nope").id, "note-1");
+assert.notEqual(presetColors("note-1").header, presetColors("note-2").header);
 
 console.log("formula tests passed");

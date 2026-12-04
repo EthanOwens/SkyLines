@@ -597,6 +597,7 @@ export function TableShapeComponent({ shape }: { shape: TableShape }) {
           isEditing={isEditing}
           displayCell={displayCell}
           styles={styles}
+          settings={shape.props.settings}
           merges={merges}
           selected={selected}
           inSelection={inSelection}

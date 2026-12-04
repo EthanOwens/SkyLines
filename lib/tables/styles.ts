@@ -63,6 +63,44 @@ export function cssColor(color: CellColor): string {
   return color.startsWith("#") ? color : `var(--${color})`;
 }
 
+// Each preset is built on one note-palette slot, so it follows the theme.
+export const TABLE_PRESETS = [
+  { id: "note-1", label: "Palette 1" },
+  { id: "note-2", label: "Palette 2" },
+  { id: "note-3", label: "Palette 3" },
+  { id: "note-4", label: "Palette 4" },
+  { id: "note-5", label: "Palette 5" },
+] as const;
+
+export type TablePreset = (typeof TABLE_PRESETS)[number];
+
+export function presetFor(id: string | undefined): TablePreset {
+  return TABLE_PRESETS.find((p) => p.id === id) ?? TABLE_PRESETS[0];
+}
+
+// A missing slot falls back to the muted color rather than leaving the fill transparent.
+function tint(presetId: string, percent: number): string {
+  const base = `var(--${presetId}, var(--muted))`;
+  return percent >= 100 ? base : `color-mix(in srgb, ${base} ${percent}%, transparent)`;
+}
+
+export const presetColors = (id: string | undefined) => {
+  const { id: slot } = presetFor(id);
+  return { header: tint(slot, 100), stripeA: tint(slot, 28), stripeB: tint(slot, 10) };
+};
+
+// The table-level look of a row; a cell's own style always overrides it. A merged cell
+// is resolved with its top-left row.
+export function tableStyleFor(
+  settings: Pick<TableSettings, "headerRow" | "striped" | "stylePreset">,
+  row: number,
+): { fill?: string; bold?: boolean } {
+  const colors = presetColors(settings.stylePreset);
+  if (settings.headerRow && row === 0) return { fill: colors.header, bold: true };
+  if (settings.striped) return { fill: row % 2 === 1 ? colors.stripeA : colors.stripeB };
+  return {};
+}
+
 // A patch value of undefined removes the field, so cells keep only non-default fields.
 export type StylePatch = { [K in keyof CellStyle]?: CellStyle[K] | undefined };
 

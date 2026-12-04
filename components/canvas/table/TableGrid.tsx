@@ -3,7 +3,7 @@ import { cellKey, columnLabel } from "@/lib/tables/formula";
 import { formatCellValue } from "@/lib/tables/format";
 import type { Pos } from "@/lib/tables/grid";
 import { mergeAt, type Merge } from "@/lib/tables/merges";
-import type { CellStyle } from "@/lib/tables/styles";
+import { tableStyleFor, type CellStyle, type TableSettings } from "@/lib/tables/styles";
 import { TableCell } from "./TableCell";
 
 export const gutterStyle: React.CSSProperties = {
@@ -27,6 +27,7 @@ type TableGridProps = {
   isEditing: boolean;
   displayCell: (key: string) => string;
   styles: Record<string, CellStyle>;
+  settings: TableSettings;
   merges: Merge[];
   selected: Pos;
   inSelection: (pos: Pos) => boolean;
@@ -47,6 +48,7 @@ export function TableGrid({
   isEditing,
   displayCell,
   styles,
+  settings,
   merges,
   selected,
   inSelection,
@@ -114,6 +116,7 @@ export function TableGrid({
             const right = styles[cellKey(lastCol, r)]?.border?.right ?? styles[cellKey(lastCol + 1, r)]?.border?.left;
             const bottom =
               styles[cellKey(c, lastRow)]?.border?.bottom ?? styles[cellKey(c, lastRow + 1)]?.border?.top;
+            const tableStyle = tableStyleFor(settings, r);
             return (
               <TableCell
                 key={c}
@@ -121,6 +124,8 @@ export function TableGrid({
                 row={r}
                 display={formatCellValue(displayCell(cellKey(c, r)), style)}
                 cellStyle={style}
+                tableFill={tableStyle.fill}
+                tableBold={tableStyle.bold}
                 borderTop={r === 0 ? style?.border?.top : undefined}
                 borderRight={right}
                 borderBottom={bottom}

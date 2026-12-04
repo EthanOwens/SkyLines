@@ -263,7 +263,7 @@ Test steps:
 
 ### T10 Table styles
 
-Status: todo
+Status: done
 Depends on: T7
 Tester: yes, computed styles are observable
 
@@ -626,3 +626,4 @@ Test steps:
 - [x] T7 Cell styling: text, alignment and fill
 - [x] T8 Number formats, wrap text and borders
 - [x] T9 Merge cells
+- [x] T10 Table styles

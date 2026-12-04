@@ -22,7 +22,7 @@ import {
 } from "./grid.ts";
 import { decimalsPatch } from "./format.ts";
 import { addMerge, expandToMerges, hasHiddenContent, mergeAt, mergeTarget, removeMergesIn, type Merge } from "./merges.ts";
-import { applyBorders, patchStyles, type BorderMode, type CellStyle, type StylePatch } from "./styles.ts";
+import { applyBorders, patchStyles, type BorderMode, type CellStyle, type StylePatch, type TableSettings } from "./styles.ts";
 
 // The grid helpers track merges next to the sizes and cells; they live in settings.
 export function gridOf(props: TableShape["props"]): Grid {
@@ -206,6 +206,22 @@ export function applyStyle(editor: Editor, shapeId: TLShapeId, patch: StylePatch
     type: "table",
     props: { styles: patchStyles(latest.props.styles, sel.ranges, patch) },
   });
+}
+
+// Table-level settings; an undefined or false value removes the key. One undo step.
+export function setTableStyle(
+  editor: Editor,
+  shapeId: TLShapeId,
+  patch: Partial<Pick<TableSettings, "headerRow" | "striped" | "stylePreset">>,
+) {
+  const latest = editor.getShape<TableShape>(shapeId);
+  if (!latest) return;
+  const settings: Record<string, unknown> = { ...latest.props.settings, ...patch };
+  for (const key of Object.keys(settings)) {
+    if (settings[key] === undefined || settings[key] === false) delete settings[key];
+  }
+  editor.markHistoryStoppingPoint("style table");
+  editor.updateShape<TableShape>({ id: shapeId, type: "table", props: { settings } });
 }
 
 // The anchor cell's style, which the ribbon buttons reflect.

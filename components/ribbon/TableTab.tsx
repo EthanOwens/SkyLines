@@ -17,6 +17,8 @@ import {
   MoveLeft,
   MoveRight,
   PaintBucket,
+  PanelTop,
+  Rows3,
   Strikethrough,
   TableCellsMerge,
   TableCellsSplit,
@@ -45,6 +47,7 @@ import {
   selectionFor,
   setBorders,
   setNumberFormat,
+  setTableStyle,
   stepDecimals,
   tableGridElement,
   toggleStyle,
@@ -55,7 +58,16 @@ import { cellKey } from "@/lib/tables/formula";
 import { NUMBER_FORMATS } from "@/lib/tables/format";
 import { MAX_COLUMNS, MAX_ROWS } from "@/lib/tables/grid";
 import { mergeTarget, removeMergesIn, type Merge } from "@/lib/tables/merges";
-import { DEFAULT_FONT_SIZE, FONT_SIZES, cssColor, type CellStyle } from "@/lib/tables/styles";
+import {
+  DEFAULT_FONT_SIZE,
+  FONT_SIZES,
+  TABLE_PRESETS,
+  cssColor,
+  presetColors,
+  presetFor,
+  type CellStyle,
+  type TableSettings,
+} from "@/lib/tables/styles";
 import { useAppStore } from "@/stores/appStore";
 
 function Group({ label, children }: { label: string; children?: React.ReactNode }) {
@@ -372,6 +384,56 @@ function FormatGroup({
   );
 }
 
+function PresetPreview({ id }: { id: string }) {
+  const colors = presetColors(id);
+  return (
+    <span className="flex h-4 w-8 shrink-0 flex-col overflow-hidden rounded-sm border border-border">
+      <span className="flex-1" style={{ background: colors.header }} />
+      <span className="flex-1" style={{ background: colors.stripeA }} />
+      <span className="flex-1" style={{ background: colors.stripeB }} />
+    </span>
+  );
+}
+
+function PresetDropdown({
+  shapeId,
+  preset,
+  onPick,
+}: {
+  shapeId: TLShapeId;
+  preset: string | undefined;
+  onPick: (id: string) => void;
+}) {
+  const current = presetFor(preset);
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger
+        render={
+          <Button
+            variant="ghost"
+            size="sm"
+            className="h-7 gap-1 px-2 text-xs"
+            aria-label="Table style"
+            data-table-format="stylePreset"
+            data-table-style-preset={current.id}
+          >
+            <PresetPreview id={current.id} />
+            <ChevronDown className="h-2.5 w-2.5" />
+          </Button>
+        }
+      />
+      <DropdownMenuContent align="start" className="w-auto min-w-36" finalFocus={() => tableGridElement(shapeId)}>
+        {TABLE_PRESETS.map((p) => (
+          <DropdownMenuItem key={p.id} data-table-style-preset-item={p.id} onClick={() => onPick(p.id)}>
+            <PresetPreview id={p.id} />
+            {p.label}
+          </DropdownMenuItem>
+        ))}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
+
 export function TableTab({ editor }: { editor: Editor }) {
   const activeTable = useAppStore((s) => s.activeTable);
   const shapeId = activeTable?.shapeId ?? null;
@@ -391,6 +453,13 @@ export function TableTab({ editor }: { editor: Editor }) {
     () => (shapeId ? editor.getShape<TableShape>(shapeId)?.props.styles : undefined),
     [editor, shapeId],
   );
+
+  const tableSettings: TableSettings =
+    useValue(
+      "table tab: settings",
+      () => (shapeId ? editor.getShape<TableShape>(shapeId)?.props.settings : undefined),
+      [editor, shapeId],
+    ) ?? {};
 
   const merges: readonly Merge[] =
     useValue(
@@ -470,6 +539,27 @@ export function TableTab({ editor }: { editor: Editor }) {
               disabled: colCount >= cols,
             },
           ]}
+        />
+        <FormatButton
+          field="headerRow"
+          label="Header row"
+          active={!!tableSettings.headerRow}
+          onPress={act(() => setTableStyle(editor, shapeId, { headerRow: !tableSettings.headerRow }))}
+        >
+          <PanelTop className="h-3.5 w-3.5" />
+        </FormatButton>
+        <FormatButton
+          field="striped"
+          label="Striped rows"
+          active={!!tableSettings.striped}
+          onPress={act(() => setTableStyle(editor, shapeId, { striped: !tableSettings.striped }))}
+        >
+          <Rows3 className="h-3.5 w-3.5" />
+        </FormatButton>
+        <PresetDropdown
+          shapeId={shapeId}
+          preset={tableSettings.stylePreset}
+          onPick={(id) => act(() => setTableStyle(editor, shapeId, { stylePreset: id }))()}
         />
         <Tooltip>
           <TooltipTrigger
