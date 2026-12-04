@@ -2,6 +2,7 @@
 // .ts extension, no "@/" aliases, erasable TypeScript only.
 
 import { cellKey, createCellDisplay, parseCellKey, rewriteFormulaRefs, usesVolatileFunctions } from "./formula.ts";
+import { deleteRuleLines, insertRuleLines, moveRuleLines, type ConditionalRule } from "./conditional.ts";
 import { deleteMerges, insertMerges, mergeAt, moveMerges, type Merge } from "./merges.ts";
 import type { CellStyle } from "./styles.ts";
 
@@ -26,6 +27,8 @@ export type Grid = {
   styles: Record<string, CellStyle>;
   // Mirrors settings.merges; left undefined by callers that don't track merges.
   merges?: Merge[];
+  // Mirrors settings.conditional, likewise optional.
+  conditional?: ConditionalRule[];
 };
 export type GridWithSize = Grid & { w: number; h: number };
 
@@ -75,10 +78,11 @@ export function insertLines(grid: Grid, axis: Axis, at: number, count: number): 
     return axis === "col" ? { col: p.col + count, row: p.row } : { col: p.col, row: p.row + count };
   });
   const merges = grid.merges && insertMerges(grid.merges, axis, at, count);
+  const conditional = grid.conditional && insertRuleLines(grid.conditional, axis, at, count);
   return withSize(
     axis === "col"
-      ? { colWidths: nextSizes, rowHeights: grid.rowHeights, cells, styles, merges }
-      : { colWidths: grid.colWidths, rowHeights: nextSizes, cells, styles, merges },
+      ? { colWidths: nextSizes, rowHeights: grid.rowHeights, cells, styles, merges, conditional }
+      : { colWidths: grid.colWidths, rowHeights: nextSizes, cells, styles, merges, conditional },
   );
 }
 
@@ -95,10 +99,11 @@ export function deleteLines(grid: Grid, axis: Axis, start: number, end: number):
     return axis === "col" ? { col: p.col - count, row: p.row } : { col: p.col, row: p.row - count };
   });
   const merges = grid.merges && deleteMerges(grid.merges, axis, start, end);
+  const conditional = grid.conditional && deleteRuleLines(grid.conditional, axis, start, end);
   return withSize(
     axis === "col"
-      ? { colWidths: nextSizes, rowHeights: grid.rowHeights, cells, styles, merges }
-      : { colWidths: grid.colWidths, rowHeights: nextSizes, cells, styles, merges },
+      ? { colWidths: nextSizes, rowHeights: grid.rowHeights, cells, styles, merges, conditional }
+      : { colWidths: grid.colWidths, rowHeights: nextSizes, cells, styles, merges, conditional },
   );
 }
 
@@ -117,10 +122,11 @@ export function moveLines(grid: Grid, axis: Axis, start: number, end: number, to
     return { col: p.col, row: newIndex[p.row] ?? p.row };
   });
   const merges = grid.merges && moveMerges(grid.merges, axis, (i) => newIndex[i] ?? i);
+  const conditional = grid.conditional && moveRuleLines(grid.conditional, axis, (i) => newIndex[i] ?? i);
   return withSize(
     axis === "col"
-      ? { colWidths: nextSizes, rowHeights: grid.rowHeights, cells, styles, merges }
-      : { colWidths: grid.colWidths, rowHeights: nextSizes, cells, styles, merges },
+      ? { colWidths: nextSizes, rowHeights: grid.rowHeights, cells, styles, merges, conditional }
+      : { colWidths: grid.colWidths, rowHeights: nextSizes, cells, styles, merges, conditional },
   );
 }
 
@@ -188,7 +194,7 @@ export function parseTsv(text: string): string[][] {
 
 const displayCache = new WeakMap<
   object,
-  { cols: number; rows: number; volatile: boolean; display: (key: string) => string }
+  { cols: number; rows: number; volatile: boolean; display: ReturnType<typeof createCellDisplay> }
 >();
 
 // Shape updates replace `cells`, so the identity is a safe cache key. Tables using TODAY or NOW

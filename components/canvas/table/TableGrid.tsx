@@ -1,5 +1,6 @@
 import type { KeyboardEvent as ReactKeyboardEvent, Ref, TouchEventHandler } from "react";
-import { cellKey, columnLabel } from "@/lib/tables/formula";
+import { cellKey, columnLabel, type createCellDisplay } from "@/lib/tables/formula";
+import { conditionalStyle, type ConditionalRule } from "@/lib/tables/conditional";
 import { formatCellValue } from "@/lib/tables/format";
 import type { Pos } from "@/lib/tables/grid";
 import { mergeAt, type Merge } from "@/lib/tables/merges";
@@ -25,7 +26,8 @@ type TableGridProps = {
   colWidths: number[];
   rowHeights: number[];
   isEditing: boolean;
-  displayCell: (key: string) => string;
+  displayCell: ReturnType<typeof createCellDisplay>;
+  rules: ConditionalRule[];
   styles: Record<string, CellStyle>;
   settings: TableSettings;
   merges: Merge[];
@@ -47,6 +49,7 @@ export function TableGrid({
   rowHeights,
   isEditing,
   displayCell,
+  rules,
   styles,
   settings,
   merges,
@@ -117,6 +120,7 @@ export function TableGrid({
             const bottom =
               styles[cellKey(c, lastRow)]?.border?.bottom ?? styles[cellKey(c, lastRow + 1)]?.border?.top;
             const tableStyle = tableStyleFor(settings, r);
+            const ruleStyle = rules.length ? conditionalStyle(rules, c, r, { display: displayCell, truthy: displayCell.truthy }) : undefined;
             return (
               <TableCell
                 key={c}
@@ -126,6 +130,7 @@ export function TableGrid({
                 cellStyle={style}
                 tableFill={tableStyle.fill}
                 tableBold={tableStyle.bold}
+                ruleStyle={ruleStyle}
                 borderTop={r === 0 ? style?.border?.top : undefined}
                 borderRight={right}
                 borderBottom={bottom}

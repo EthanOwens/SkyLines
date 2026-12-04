@@ -373,7 +373,7 @@ Test steps:
 
 ### T15 Conditional formatting
 
-Status: todo
+Status: done
 Depends on: T7, T11
 Tester: yes, rule results are observable as computed styles
 
@@ -631,3 +631,4 @@ Test steps:
 - [x] T12 More formula functions
 - [x] T13 Fixed references and formulas that shift when copied
 - [x] T14 Copy and paste with formatting
+- [x] T15 Conditional formatting

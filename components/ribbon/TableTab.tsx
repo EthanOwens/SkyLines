@@ -28,6 +28,7 @@ import {
 import { HexColorInput, HexColorPicker } from "react-colorful";
 import type { TableShape } from "@/components/canvas/TableShape";
 import { Button } from "@/components/ui/button";
+import { ConditionalFormattingDialog } from "./ConditionalFormattingDialog";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -269,6 +270,7 @@ function FormatGroup({
   canMerge,
   canUnmerge,
   act,
+  onConditional,
 }: {
   editor: Editor;
   shapeId: TLShapeId;
@@ -276,6 +278,7 @@ function FormatGroup({
   canMerge: boolean;
   canUnmerge: boolean;
   act: (run: () => void) => () => void;
+  onConditional: () => void;
 }) {
   const align = (field: "hAlign" | "vAlign", value: "left" | "center" | "right" | "top" | "middle" | "bottom") =>
     act(() => applyStyle(editor, shapeId, { [field]: style[field] === value ? undefined : value }));
@@ -369,6 +372,18 @@ function FormatGroup({
       <FormatButton field="decimals-increase" label="Increase decimals" active={false} onPress={act(() => stepDecimals(editor, shapeId, 1))}>
         <MoveRight className="h-3.5 w-3.5" />
       </FormatButton>
+      <Button
+        variant="ghost"
+        size="sm"
+        className="h-7 gap-1 px-2 text-xs"
+        aria-label="Conditional formatting"
+        data-table-format="conditional"
+        onMouseDown={(e) => e.preventDefault()}
+        onClick={onConditional}
+      >
+        Conditional formatting
+        <ChevronDown className="h-2.5 w-2.5" />
+      </Button>
       <LineDropdown
         label="Borders"
         format="borders"
@@ -435,6 +450,7 @@ function PresetDropdown({
 }
 
 export function TableTab({ editor }: { editor: Editor }) {
+  const [conditionalOpen, setConditionalOpen] = useState(false);
   const activeTable = useAppStore((s) => s.activeTable);
   const shapeId = activeTable?.shapeId ?? null;
   const cols = useValue(
@@ -489,6 +505,13 @@ export function TableTab({ editor }: { editor: Editor }) {
         canMerge={mergeTarget(merges, sel.range) !== null}
         canUnmerge={removeMergesIn(merges, sel.ranges).length !== merges.length}
         act={act}
+        onConditional={() => setConditionalOpen(true)}
+      />
+      <ConditionalFormattingDialog
+        editor={editor}
+        shapeId={shapeId}
+        open={conditionalOpen}
+        onOpenChange={setConditionalOpen}
       />
       <GroupDivider />
       <Group label="Cell type" />

@@ -51,6 +51,7 @@ import { suppressReenterEditAfterEndingSession } from "../RichTextTool";
 import type { TableShape } from "../TableShape";
 import { AddLineButtons } from "./AddLineButtons";
 import { TableContextMenu, type TableMenuItem } from "./TableContextMenu";
+import { parseRules } from "@/lib/tables/conditional";
 import { TableGrid, gutterStyle } from "./TableGrid";
 import { startDragSelect, startMove, startResize, type MoveDrop } from "./gridDrag";
 import { useTableSelection } from "./useTableSelection";
@@ -91,6 +92,7 @@ export function TableShapeComponent({ shape }: { shape: TableShape }) {
   }, [volatile]);
   const displayCell = getCellDisplay(cells, cols, rows);
   const merges = shape.props.settings.merges ?? NO_MERGES;
+  const rules = useMemo(() => parseRules(shape.props.settings.conditional), [shape.props.settings.conditional]);
 
   const sel = useTableSelection(shape.id, cols, rows, isEditing, merges);
   const {
@@ -656,6 +658,7 @@ export function TableShapeComponent({ shape }: { shape: TableShape }) {
           rowHeights={rowHeights}
           isEditing={isEditing}
           displayCell={displayCell}
+          rules={rules}
           styles={styles}
           settings={shape.props.settings}
           merges={merges}

@@ -14,6 +14,16 @@ import {
   styleFromDeclarations,
 } from "../lib/tables/clipboard.ts";
 import {
+  cleanRules,
+  conditionalStyle,
+  deleteRuleLines,
+  insertRuleLines,
+  moveRuleLines,
+  parseRangeText,
+  parseRules,
+  ruleMatches,
+} from "../lib/tables/conditional.ts";
+import {
   addMerge,
   deleteMerges,
   expandToMerges,
@@ -368,5 +378,109 @@ assert.deepEqual(sanitizeStyle({ bold: true, fill: "note-3", color: "red", hAlig
 });
 assert.equal(sanitizeStyle({ bold: false }), undefined);
 assert.equal(sanitizeStyle("x"), undefined);
+
+// Conditional formatting.
+{
+  const cells = { A1: "5", A2: "15", A3: "8", A4: "20", A5: "1", B2: "done", C1: "=A1*10", D1: "Hello World" };
+  const display = createCellDisplay(cells, 5, 6);
+  const env = { display, truthy: display.truthy };
+  const rule = (kind, value, extra = {}) => ({
+    id: kind,
+    range: { c0: 0, c1: 0, r0: 0, r1: 4 },
+    kind,
+    value,
+    style: { fill: "#ff0000" },
+    ...extra,
+  });
+  const hits = (r) => [0, 1, 2, 3, 4].filter((row) => ruleMatches(r, 0, row, env)).map((row) => row + 1);
+  assert.deepEqual(hits(rule("gt", "10")), [2, 4]);
+  assert.deepEqual(hits(rule("lt", "8")), [1, 5]);
+  assert.deepEqual(hits(rule("between", "5", { value2: "15" })), [1, 2, 3]);
+  assert.deepEqual(hits(rule("between", "15", { value2: "5" })), [1, 2, 3]);
+  assert.deepEqual(hits(rule("eq", "8")), [3]);
+  assert.deepEqual(hits(rule("neq", "8")), [1, 2, 4, 5]);
+  assert.equal(ruleMatches(rule("gt", "x"), 0, 1, env), false);
+  assert.equal(ruleMatches(rule("gt", "10", { range: { c0: 0, c1: 3, r0: 0, r1: 4 } }), 1, 1, env), false);
+  assert.equal(ruleMatches(rule("eq", "DONE", { range: { c0: 1, c1: 1, r0: 1, r1: 1 } }), 1, 1, env), true);
+  assert.equal(ruleMatches(rule("contains", "world", { range: { c0: 3, c1: 3, r0: 0, r1: 0 } }), 3, 0, env), true);
+  assert.equal(ruleMatches(rule("gt", "40", { range: { c0: 2, c1: 2, r0: 0, r1: 0 } }), 2, 0, env), true);
+  assert.equal(ruleMatches(rule("empty"), 0, 5, { ...env, display: () => "" }), false);
+  assert.equal(ruleMatches(rule("empty", undefined, { range: { c0: 4, c1: 4, r0: 4, r1: 4 } }), 4, 4, env), true);
+  assert.equal(ruleMatches(rule("notEmpty"), 0, 0, env), true);
+  // A custom formula is relative to the range's top-left cell.
+  const rows = rule("formula", '=$B1="done"', { range: { c0: 0, c1: 2, r0: 0, r1: 4 } });
+  assert.equal(ruleMatches(rows, 0, 1, env), true);
+  assert.equal(ruleMatches(rows, 2, 1, env), true);
+  assert.equal(ruleMatches(rows, 0, 0, env), false);
+  assert.equal(ruleMatches(rule("formula", "A1>10", { range: { c0: 0, c1: 0, r0: 0, r1: 4 } }), 0, 3, env), true);
+  assert.equal(ruleMatches(rule("formula", "=1"), 0, 0, env), true);
+  assert.equal(ruleMatches(rule("formula", "=0"), 0, 0, env), false);
+  assert.equal(ruleMatches(rule("formula", "=1/0"), 0, 0, env), false);
+  assert.equal(display.truthy("=TRUE"), true);
+  // The first matching rule wins.
+  const first = rule("gt", "10", { style: { fill: "#00ff00" } });
+  const second = rule("gt", "0", { id: "second", style: { fill: "#0000ff", bold: true } });
+  assert.deepEqual(conditionalStyle([first, second], 0, 1, env), { fill: "#00ff00" });
+  assert.deepEqual(conditionalStyle([second, first], 0, 1, env), { fill: "#0000ff", bold: true });
+  assert.deepEqual(conditionalStyle([first, second], 0, 4, env), { fill: "#0000ff", bold: true });
+  assert.equal(conditionalStyle([first], 0, 0, env), undefined);
+  assert.equal(conditionalStyle([], 0, 0, env), undefined);
+
+  // Stored rules are sanitized.
+  assert.equal(parseRules([{ id: "x" }, null, 3, { ...rule("gt", "1"), kind: "nope" }]).length, 0);
+  assert.deepEqual(parseRules([{ ...rule("gt", "1"), style: { fill: "javascript:x", color: "note-2", bold: true } }])[0].style, {
+    color: "note-2",
+    bold: true,
+  });
+  assert.deepEqual(parseRangeText("b2:a1", 4, 5), { c0: 0, c1: 1, r0: 0, r1: 1 });
+  assert.deepEqual(parseRangeText("$C$3", 4, 5), { c0: 2, c1: 2, r0: 2, r1: 2 });
+  assert.equal(parseRangeText("E1", 4, 5), null);
+  assert.equal(parseRangeText("A6", 4, 5), null);
+  assert.equal(parseRangeText("nonsense", 4, 5), null);
+
+  // An edited rule round-trips through parse and clean without undefined values.
+  const hasUndefined = (v) =>
+    v === undefined || (v !== null && typeof v === "object" && Object.values(v).some(hasUndefined));
+  const edited = parseRules([rule("gt", "10"), rule("empty")]).map((r) => ({
+    ...r,
+    value2: undefined,
+    style: { ...r.style, fill: undefined, bold: undefined },
+  }));
+  assert.equal(hasUndefined(parseRules([rule("gt", "10"), rule("empty")])), false);
+  assert.equal(hasUndefined(edited), true);
+  const saved = cleanRules(edited);
+  assert.equal(hasUndefined(saved), false);
+  assert.equal(hasUndefined(parseRules(saved)), false);
+  assert.deepEqual(saved[0], { id: "gt", range: { c0: 0, c1: 0, r0: 0, r1: 4 }, kind: "gt", value: "10", style: {} });
+
+  // Ranges follow inserts, deletes and moves.
+  const at = (r0, r1) => [rule("gt", "1", { range: { c0: 0, c1: 0, r0, r1 } })];
+  const rowsOf = (rs) => rs.map((r) => [r.range.r0, r.range.r1]);
+  assert.deepEqual(rowsOf(insertRuleLines(at(2, 4), "row", 0, 1)), [[3, 5]]);
+  assert.deepEqual(rowsOf(insertRuleLines(at(2, 4), "row", 3, 2)), [[2, 6]]);
+  assert.deepEqual(rowsOf(insertRuleLines(at(2, 4), "row", 5, 1)), [[2, 4]]);
+  assert.deepEqual(insertRuleLines(at(2, 4), "col", 0, 1)[0].range, { c0: 1, c1: 1, r0: 2, r1: 4 });
+  assert.deepEqual(rowsOf(deleteRuleLines(at(2, 4), "row", 0, 0)), [[1, 3]]);
+  assert.deepEqual(rowsOf(deleteRuleLines(at(2, 4), "row", 3, 3)), [[2, 3]]);
+  assert.deepEqual(rowsOf(deleteRuleLines(at(2, 4), "row", 1, 2)), [[1, 2]]);
+  assert.deepEqual(rowsOf(deleteRuleLines(at(2, 4), "row", 4, 6)), [[2, 3]]);
+  assert.deepEqual(rowsOf(deleteRuleLines(at(2, 2), "row", 0, 0)), [[1, 1]]);
+  assert.deepEqual(deleteRuleLines(at(2, 3), "row", 2, 3), []);
+  assert.deepEqual(rowsOf(moveRuleLines(at(0, 1), "row", (i) => i + 2)), [[2, 3]]);
+  assert.deepEqual(rowsOf(moveRuleLines(at(0, 1), "row", (i) => (i === 0 ? 3 : i))), [[1, 3]]);
+
+  // Grid edits carry rules along.
+  const grid = {
+    colWidths: [100, 100],
+    rowHeights: [28, 28, 28],
+    cells: {},
+    styles: {},
+    conditional: at(1, 2),
+  };
+  assert.deepEqual(rowsOf(insertLines(grid, "row", 0, 1).conditional), [[2, 3]]);
+  assert.deepEqual(rowsOf(deleteLines(grid, "row", 0, 0).conditional), [[0, 1]]);
+  assert.deepEqual(rowsOf(moveLines(grid, "row", 0, 0, 2).conditional), [[0, 1]]);
+  assert.equal(insertLines({ ...grid, conditional: undefined }, "row", 0, 1).conditional, undefined);
+}
 
 console.log("formula tests passed");

@@ -748,11 +748,25 @@ export function createCellDisplay(cells: CellMap, cols: number, rows: number) {
     }
   }
 
-  return (key: string): string => {
+  const display = (key: string): string => {
     const text = cells[key] ?? "";
     if (!text.startsWith("=")) return text;
     return displayValue(formulaValue(key, text));
   };
+
+  // Evaluates a formula that isn't stored in a cell; errors count as false.
+  const truthy = (text: string): boolean => {
+    if (!text.startsWith("=")) return false;
+    try {
+      const v = evaluate(parse(tokenize(text.slice(1))));
+      return v === true || (typeof v === "number" && v !== 0);
+    } catch (e) {
+      if (!(e instanceof FormulaError)) throw e;
+      return false;
+    }
+  };
+
+  return Object.assign(display, { truthy });
 }
 
 // Rewrites cell references in a stored formula. `map` returns the new position, or

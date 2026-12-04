@@ -1,5 +1,6 @@
 import { memo, type KeyboardEvent as ReactKeyboardEvent, type Ref } from "react";
 import { cellKey } from "@/lib/tables/formula";
+import type { RuleStyle } from "@/lib/tables/conditional";
 import { cssColor, type BorderStyle, type CellStyle } from "@/lib/tables/styles";
 
 const H_ALIGN = { left: "flex-start", center: "center", right: "flex-end" } as const;
@@ -20,6 +21,8 @@ type TableCellProps = {
   // From the table style; the cell's own fill and bold take precedence.
   tableFill: string | undefined;
   tableBold: boolean | undefined;
+  // From the first matching conditional rule; beats the cell's own fill and color.
+  ruleStyle: RuleStyle | undefined;
   isSelected: boolean;
   inRange: boolean;
   // Resolved edge styles; undefined draws the default gridline (or nothing on top/left).
@@ -49,6 +52,7 @@ export const TableCell = memo(function TableCell({
   cellStyle,
   tableFill,
   tableBold,
+  ruleStyle,
   isSelected,
   inRange,
   borderTop,
@@ -65,7 +69,9 @@ export const TableCell = memo(function TableCell({
   onEditKeyDown,
   onEditBlur,
 }: TableCellProps) {
-  const fill = cellStyle?.fill ? cssColor(cellStyle.fill) : tableFill;
+  const ownFill = ruleStyle?.fill ?? cellStyle?.fill;
+  const fill = ownFill ? cssColor(ownFill) : tableFill;
+  const textColor = ruleStyle?.color ?? cellStyle?.color;
   const wrap = !!cellStyle?.wrap;
   const hAlign = cellStyle?.hAlign ?? "left";
   const merged = spanCols > 1 || spanRows > 1;
@@ -95,10 +101,10 @@ export const TableCell = memo(function TableCell({
         display: "flex",
         alignItems: V_ALIGN[cellStyle?.vAlign ?? "middle"],
         justifyContent: H_ALIGN[hAlign],
-        fontWeight: cellStyle?.bold || tableBold ? 700 : undefined,
+        fontWeight: ruleStyle?.bold || cellStyle?.bold || tableBold ? 700 : undefined,
         fontStyle: cellStyle?.italic ? "italic" : undefined,
         textDecoration: cellStyle?.strike ? "line-through" : undefined,
-        color: cellStyle?.color ? cssColor(cellStyle.color) : undefined,
+        color: textColor ? cssColor(textColor) : undefined,
         fontSize: cellStyle?.fontSize,
         whiteSpace: wrap ? "normal" : "nowrap",
         overflowWrap: wrap ? "anywhere" : undefined,

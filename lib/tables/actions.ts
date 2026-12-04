@@ -5,6 +5,7 @@ import type { Editor, TLShapeId } from "@tldraw/tldraw";
 import type { TableShape } from "@/components/canvas/TableShape";
 import { useAppStore } from "@/stores/appStore";
 import { pasteOffset, type ClipBlock } from "./clipboard.ts";
+import { cleanRules, parseRules, type ConditionalRule } from "./conditional.ts";
 import { cellKey, shiftFormula } from "./formula.ts";
 import {
   MAX_COLUMNS,
@@ -24,24 +25,33 @@ import { decimalsPatch } from "./format.ts";
 import { addMerge, expandToMerges, hasHiddenContent, mergeAt, mergeTarget, removeMergesIn, type Merge } from "./merges.ts";
 import { applyBorders, patchStyles, type BorderMode, type CellStyle, type StylePatch, type TableSettings } from "./styles.ts";
 
-// The grid helpers track merges next to the sizes and cells; they live in settings.
+// The grid helpers track merges and conditional rules next to the sizes and cells; they live in settings.
 export function gridOf(props: TableShape["props"]): Grid {
-  return { ...props, merges: props.settings.merges ?? [] };
+  return { ...props, merges: props.settings.merges ?? [], conditional: parseRules(props.settings.conditional) };
+}
+
+function settingsWith(settings: TableShape["props"]["settings"], patch: { merges?: Merge[]; conditional?: ConditionalRule[] }) {
+  const next: Record<string, unknown> = { ...settings };
+  for (const [key, value] of Object.entries(patch)) {
+    if (value === undefined) continue;
+    if (value.length) next[key] = value;
+    else delete next[key];
+  }
+  return next as TableShape["props"]["settings"];
 }
 
 function settingsWithMerges(settings: TableShape["props"]["settings"], merges: Merge[]) {
-  const { merges: _old, ...rest } = settings;
-  return merges.length ? { ...rest, merges } : rest;
+  return settingsWith(settings, { merges });
 }
 
 export function applyGrid(editor: Editor, shapeId: TLShapeId, next: GridWithSize, label: string) {
-  const { merges, ...props } = next;
+  const { merges, conditional, ...props } = next;
   const latest = editor.getShape<TableShape>(shapeId);
   editor.markHistoryStoppingPoint(label);
   editor.updateShape<TableShape>({
     id: shapeId,
     type: "table",
-    props: merges && latest ? { ...props, settings: settingsWithMerges(latest.props.settings, merges) } : props,
+    props: latest ? { ...props, settings: settingsWith(latest.props.settings, { merges, conditional }) } : props,
   });
 }
 
@@ -224,6 +234,18 @@ export function applyStyle(editor: Editor, shapeId: TLShapeId, patch: StylePatch
     id: shapeId,
     type: "table",
     props: { styles: patchStyles(latest.props.styles, sel.ranges, patch) },
+  });
+}
+
+// Replaces the conditional formatting rules. One undo step.
+export function setConditionalRules(editor: Editor, shapeId: TLShapeId, rules: ConditionalRule[]) {
+  const latest = editor.getShape<TableShape>(shapeId);
+  if (!latest) return;
+  editor.markHistoryStoppingPoint("conditional formatting");
+  editor.updateShape<TableShape>({
+    id: shapeId,
+    type: "table",
+    props: { settings: settingsWith(latest.props.settings, { conditional: cleanRules(rules) }) },
   });
 }
 
