@@ -350,7 +350,7 @@ Test steps:
 
 ### T14 Copy and paste with formatting
 
-Status: todo
+Status: done
 Depends on: T13, T8
 Tester: yes, clipboard events can be dispatched with chosen data as in CLAUDE.md
 
@@ -630,3 +630,4 @@ Test steps:
 - [x] T11 Formula engine: types, comparisons and logic
 - [x] T12 More formula functions
 - [x] T13 Fixed references and formulas that shift when copied
+- [x] T14 Copy and paste with formatting

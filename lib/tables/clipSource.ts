@@ -1,22 +1,15 @@
-// Remembers where the last table copy or cut came from, so a paste of that same text can shift
-// its formulas. Text from anywhere else matches nothing and pastes unchanged.
+// The last copy made in this app. The right-click Paste can only read plain text from the OS
+// clipboard, so when that text is what we copied it pastes the full block instead.
 
-import type { Pos } from "./grid.ts";
+import type { ClipBlock } from "./clipboard.ts";
 
-type ClipSource = { text: string; origin: Pos; cut: boolean };
+let last: { text: string; block: ClipBlock } | null = null;
 
-let last: ClipSource | null = null;
-
-export function rememberClipSource(text: string, origin: Pos, cut: boolean) {
-  last = { text, origin, cut };
+export function rememberCopy(text: string, block: ClipBlock) {
+  last = { text, block };
 }
 
-// The source of `text` when it is the last thing copied from a table, else null.
-export function clipSourceFor(text: string): { origin: Pos; cut: boolean } | null {
+export function copyFor(text: string): ClipBlock | null {
   // The OS clipboard may turn newlines into CRLF.
-  return last && last.text === text.replace(/\r\n/g, "\n") ? last : null;
-}
-
-export function forgetClipSource() {
-  last = null;
+  return last && last.text === text.replace(/\r\n/g, "\n") ? last.block : null;
 }

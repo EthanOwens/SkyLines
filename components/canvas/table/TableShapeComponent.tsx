@@ -11,15 +11,17 @@ import {
 } from "react";
 import { HTMLContainer, stopEventPropagation, useEditor as useTldrawEditor, useIsEditing } from "@tldraw/tldraw";
 import { useAppStore } from "@/stores/appStore";
-import { rememberClipSource } from "@/lib/tables/clipSource";
+import { copyFor, rememberCopy } from "@/lib/tables/clipSource";
+import { blockFromTsv, buildCopyHtml, parseClipboardHtml, type ClipBlock } from "@/lib/tables/clipboard";
 import { cellKey, cycleRefAt, usesVolatileFunctions } from "@/lib/tables/formula";
-import { NUMBER_FORMATS } from "@/lib/tables/format";
+import { NUMBER_FORMATS, formatCellValue } from "@/lib/tables/format";
 import {
   MAX_COLUMNS,
   MAX_ROWS,
   TABLE_GUTTER_WIDTH,
   TABLE_HEADER_HEIGHT,
   getCellDisplay,
+  parseTsv,
   span,
   toTsv,
   type Axis,
@@ -33,7 +35,7 @@ import {
   insertAtSelection,
   insertLine as insertLineAction,
   mergeSelection,
-  pasteText,
+  pasteBlock as pasteClip,
   setBorders,
   setCellValue,
   setNumberFormat,
@@ -160,69 +162,100 @@ export function TableShapeComponent({ shape }: { shape: TableShape }) {
     gridRef.current?.focus();
   }
 
-  function selectionTsv() {
-    const axis = multi?.axis;
-    return axis
-      ? toTsv(
-          cells,
-          axis === "row" ? selectedIndices("row") : span(0, rows - 1),
-          axis === "col" ? selectedIndices("col") : span(0, cols - 1),
-          merges,
-        )
-      : toTsv(cells, span(range.r0, range.r1), span(range.c0, range.c1), merges);
+  // A palette slot or hex as "#rrggbb", since other apps can't read theme variables.
+  function resolveHex(color: CellColor) {
+    if (color.startsWith("#")) return color;
+    const probe = document.createElement("span");
+    probe.style.color = `var(--${color})`;
+    document.body.appendChild(probe);
+    const computed = getComputedStyle(probe).color;
+    probe.remove();
+    const ctx = document.createElement("canvas").getContext("2d", { willReadFrequently: true });
+    if (!ctx) return "#000000";
+    // The computed value can be oklch(), so paint it and read the pixel back as sRGB.
+    ctx.fillStyle = computed;
+    ctx.fillRect(0, 0, 1, 1);
+    const [r, g, b] = ctx.getImageData(0, 0, 1, 1).data;
+    return `#${[r, g, b].map((n) => n.toString(16).padStart(2, "0")).join("")}`;
   }
 
-  // Records the copy's top-left cell so pasting can shift formulas; returns the text to put on the clipboard.
-  function copiedText(cut: boolean) {
+  // What a copy or cut of the selection puts on the clipboard: displayed values as TSV, the
+  // formatted table as HTML, and the block the right-click Paste can reuse.
+  function copiedData(cut: boolean) {
     const axis = multi?.axis;
-    const origin = axis
-      ? { col: axis === "col" ? selectedIndices("col")[0] : 0, row: axis === "row" ? selectedIndices("row")[0] : 0 }
-      : { col: range.c0, row: range.r0 };
-    const text = selectionTsv();
-    rememberClipSource(text, origin, cut);
-    return text;
+    const rowIdx = axis === "row" ? selectedIndices("row") : axis === "col" ? span(0, rows - 1) : span(range.r0, range.r1);
+    const colIdx = axis === "col" ? selectedIndices("col") : axis === "row" ? span(0, cols - 1) : span(range.c0, range.c1);
+    const source = { origin: { col: colIdx[0], row: rowIdx[0] }, cut };
+    const shown: Record<string, string> = {};
+    const grid = rowIdx.map((r) =>
+      colIdx.map((c) => {
+        const key = cellKey(c, r);
+        const raw = merges.length && mergeAt(merges, c, r) && !isMergeOrigin(c, r) ? "" : (cells[key] ?? "");
+        const display = raw === "" ? "" : formatCellValue(displayCell(key), styles[key]);
+        if (display) shown[key] = display;
+        return { raw, style: styles[key], display };
+      }),
+    );
+    const text = toTsv(shown, rowIdx, colIdx, merges);
+    const block: ClipBlock = { rows: grid.map((row) => row.map(({ raw, style }) => ({ raw, style }))), source, styled: true };
+    rememberCopy(text, block);
+    return { text, html: buildCopyHtml(grid, source, resolveHex) };
+  }
+
+  function isMergeOrigin(c: number, r: number) {
+    const m = mergeAt(merges, c, r);
+    return !!m && m.c0 === c && m.r0 === r;
   }
 
   function copyRange(e: React.ClipboardEvent, cut: boolean) {
     if (!isEditing || editingCell) return;
     e.preventDefault();
     e.stopPropagation();
-    e.clipboardData.setData("text/plain", copiedText(cut));
-    if (cut) clearRanges(editor, shape.id, allRanges);
+    const { text, html } = copiedData(cut);
+    e.clipboardData.setData("text/plain", text);
+    e.clipboardData.setData("text/html", html);
+    if (cut) clearRanges(editor, shape.id, allRanges, true);
   }
 
   async function copyFromMenu(cut: boolean) {
-    const { writeText } = await import("@tauri-apps/plugin-clipboard-manager");
-    await writeText(copiedText(cut));
-    if (cut) clearRanges(editor, shape.id, allRanges);
+    const { writeHtml, writeText } = await import("@tauri-apps/plugin-clipboard-manager");
+    const { text, html } = copiedData(cut);
+    // Plain text keeps Copy and Cut working if the HTML write is refused.
+    await writeHtml(html, text).catch(() => writeText(text));
+    if (cut) clearRanges(editor, shape.id, allRanges, true);
   }
 
-  async function pasteFromMenu() {
-    const { readText } = await import("@tauri-apps/plugin-clipboard-manager");
-    const text = await readText();
-    if (!text) return;
-    const origin = selected;
-    const pasted = pasteText(editor, shape.id, text, origin);
+  function applyPaste(block: ClipBlock | null, origin: Pos) {
+    if (!block) return;
+    const pasted = pasteClip(editor, shape.id, block, origin);
     if (!pasted) return;
     setAnchor(origin);
     setFocus({ col: pasted.c1, row: pasted.r1 });
   }
 
-  function pasteBlock(e: React.ClipboardEvent<HTMLDivElement>) {
+  // The plugin can't read HTML, so this pastes the last in-app copy when the clipboard text
+  // still matches it (keeping formulas and styles) and otherwise plain text.
+  async function pasteFromMenu() {
+    const { readText } = await import("@tauri-apps/plugin-clipboard-manager");
+    const text = await readText();
+    if (!text) return;
+    applyPaste(copyFor(text) ?? blockFromTsv(parseTsv(text)), selected);
+  }
+
+  function pasteEvent(e: React.ClipboardEvent<HTMLDivElement>) {
     if (!isEditing || editingCell) return;
     e.stopPropagation();
+    const html = e.clipboardData.getData("text/html");
     const text = e.clipboardData.getData("text/plain");
-    if (!text) return;
+    const block = (html && parseClipboardHtml(html)) || (text ? blockFromTsv(parseTsv(text)) : null);
+    if (!block) return;
     e.preventDefault();
     // Tests dispatch the event on a cell; a real paste targets the focused grid, so use the selection.
     const targetCell = (e.target as HTMLElement).closest<HTMLElement>("[data-cell]");
     const origin = targetCell
       ? { col: Number(targetCell.dataset.col), row: Number(targetCell.dataset.row) }
       : selected;
-    const pasted = pasteText(editor, shape.id, text, origin);
-    if (!pasted) return;
-    setAnchor(origin);
-    setFocus({ col: pasted.c1, row: pasted.r1 });
+    applyPaste(block, origin);
   }
 
   function beginMove(e: React.PointerEvent, handle: HTMLElement, axis: Axis) {
@@ -570,7 +603,7 @@ export function TableShapeComponent({ shape }: { shape: TableShape }) {
         onKeyUp={isEditing ? (e) => e.stopPropagation() : undefined}
         onCopy={(e) => copyRange(e, false)}
         onCut={(e) => copyRange(e, true)}
-        onPaste={pasteBlock}
+        onPaste={pasteEvent}
         onContextMenu={(e) => {
           if (!isEditing || !(e.target as HTMLElement).closest("[data-cell], [data-header]")) return;
           e.preventDefault();

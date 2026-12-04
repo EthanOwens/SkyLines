@@ -4,7 +4,7 @@
 import type { Editor, TLShapeId } from "@tldraw/tldraw";
 import type { TableShape } from "@/components/canvas/TableShape";
 import { useAppStore } from "@/stores/appStore";
-import { clipSourceFor, forgetClipSource } from "./clipSource.ts";
+import { pasteOffset, type ClipBlock } from "./clipboard.ts";
 import { cellKey, shiftFormula } from "./formula.ts";
 import {
   MAX_COLUMNS,
@@ -12,7 +12,6 @@ import {
   deleteLines,
   getCellDisplay,
   insertLines,
-  parseTsv,
   span,
   withSize,
   type Axis,
@@ -59,18 +58,29 @@ export function setCellValue(editor: Editor, shapeId: TLShapeId, pos: Pos, value
   editor.updateShape<TableShape>({ id: shapeId, type: "table", props: { cells: next } });
 }
 
-export function clearRanges(editor: Editor, shapeId: TLShapeId, targets: Range[]) {
+// A cut also takes the cells' styles (withStyles); Delete keeps them.
+export function clearRanges(editor: Editor, shapeId: TLShapeId, targets: Range[], withStyles = false) {
   const latest = editor.getShape<TableShape>(shapeId);
   if (!latest) return;
   const next = { ...latest.props.cells };
+  const styles = { ...latest.props.styles };
   for (const target of targets) {
     for (let r = target.r0; r <= target.r1; r++) {
-      for (let c = target.c0; c <= target.c1; c++) delete next[cellKey(c, r)];
+      for (let c = target.c0; c <= target.c1; c++) {
+        delete next[cellKey(c, r)];
+        if (withStyles) delete styles[cellKey(c, r)];
+      }
     }
   }
-  if (Object.keys(next).length === Object.keys(latest.props.cells).length) return;
-  editor.markHistoryStoppingPoint("clear table cells");
-  editor.updateShape<TableShape>({ id: shapeId, type: "table", props: { cells: next } });
+  const cellsChanged = Object.keys(next).length !== Object.keys(latest.props.cells).length;
+  const stylesChanged = Object.keys(styles).length !== Object.keys(latest.props.styles).length;
+  if (!cellsChanged && !stylesChanged) return;
+  editor.markHistoryStoppingPoint(withStyles ? "cut table cells" : "clear table cells");
+  editor.updateShape<TableShape>({
+    id: shapeId,
+    type: "table",
+    props: stylesChanged ? { cells: next, styles } : { cells: next },
+  });
 }
 
 // Inserts one line before index `at`, or after the last line for "end".
@@ -104,21 +114,16 @@ export function deleteLinesAt(editor: Editor, shapeId: TLShapeId, axis: Axis, in
   return true;
 }
 
-// Pastes parsed text with its top-left at `origin`, growing the grid as needed.
+// Pastes a block with its top-left at `origin`, growing the grid as needed, as one undo step.
 // Returns the pasted range, or null when the table is gone.
-// Formulas shift by the offset from where the text was copied; a cut moves them unchanged,
-// and text from outside a table is pasted as is.
-export function pasteText(editor: Editor, shapeId: TLShapeId, text: string, origin: Pos): Range | null {
+// Formulas shift only for SkyLines HTML that was copied (not cut); other sources paste as is.
+export function pasteBlock(editor: Editor, shapeId: TLShapeId, block: ClipBlock, origin: Pos): Range | null {
   const latest = editor.getShape<TableShape>(shapeId);
-  if (!latest) return null;
-  const source = clipSourceFor(text);
-  const dRows = source && !source.cut ? origin.row - source.origin.row : 0;
-  const dCols = source && !source.cut ? origin.col - source.origin.col : 0;
-  if (source?.cut) forgetClipSource();
-  const block = parseTsv(text);
-  const blockCols = Math.max(...block.map((line) => line.length));
+  if (!latest || !block.rows.length) return null;
+  const { dRows, dCols } = pasteOffset(block.source, origin);
+  const blockCols = Math.max(1, ...block.rows.map((line) => line.length));
   const needCols = Math.min(MAX_COLUMNS, origin.col + blockCols);
-  const needRows = Math.min(MAX_ROWS, origin.row + block.length);
+  const needRows = Math.min(MAX_ROWS, origin.row + block.rows.length);
   let grid: Grid = gridOf(latest.props);
   if (needCols > grid.colWidths.length) {
     grid = insertLines(grid, "col", grid.colWidths.length, needCols - grid.colWidths.length);
@@ -127,21 +132,28 @@ export function pasteText(editor: Editor, shapeId: TLShapeId, text: string, orig
     grid = insertLines(grid, "row", grid.rowHeights.length, needRows - grid.rowHeights.length);
   }
   const next = { ...grid.cells };
-  block.forEach((line, dr) => {
-    line.forEach((value, dc) => {
+  const styles = { ...grid.styles };
+  block.rows.forEach((line, dr) => {
+    line.forEach(({ raw, style }, dc) => {
       const c = origin.col + dc;
       const r = origin.row + dr;
       if (c >= MAX_COLUMNS || r >= MAX_ROWS) return;
-      if (value === "") delete next[cellKey(c, r)];
-      else next[cellKey(c, r)] = shiftFormula(value, dRows, dCols);
+      const key = cellKey(c, r);
+      if (raw === "") delete next[key];
+      else next[key] = shiftFormula(raw, dRows, dCols);
+      if (block.styled) {
+        if (style) styles[key] = style;
+        else delete styles[key];
+      }
     });
   });
-  applyGrid(editor, shapeId, withSize({ ...grid, cells: next }), "paste into table");
+  // One applyGrid update, so styles and values undo together.
+  applyGrid(editor, shapeId, withSize({ ...grid, cells: next, styles }), "paste into table");
   return {
     c0: origin.col,
     r0: origin.row,
     c1: Math.min(MAX_COLUMNS - 1, origin.col + blockCols - 1),
-    r1: Math.min(MAX_ROWS - 1, origin.row + block.length - 1),
+    r1: Math.min(MAX_ROWS - 1, origin.row + block.rows.length - 1),
   };
 }
 

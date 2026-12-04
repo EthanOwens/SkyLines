@@ -5,6 +5,15 @@ import { deleteLines, getCellDisplay, insertLines, moveLines, toTsv } from "../l
 import { decimalsPatch, formatCellValue } from "../lib/tables/format.ts";
 import { applyBorders, patchStyles, presetColors, presetFor, tableStyleFor } from "../lib/tables/styles.ts";
 import {
+  buildCopyHtml,
+  cssColorToHex,
+  parseClassRules,
+  parseDeclarations,
+  pasteOffset,
+  sanitizeStyle,
+  styleFromDeclarations,
+} from "../lib/tables/clipboard.ts";
+import {
   addMerge,
   deleteMerges,
   expandToMerges,
@@ -317,5 +326,47 @@ assert.equal(tableStyleFor({ ...striped, headerRow: true }, 0).bold, true);
 assert.equal(tableStyleFor({ ...striped, headerRow: true }, 1).fill, presetColors("note-3").stripeA);
 assert.equal(presetFor("nope").id, "note-1");
 assert.notEqual(presetColors("note-1").header, presetColors("note-2").header);
+
+// Clipboard
+{
+  const html = buildCopyHtml(
+    [[{ raw: "=1+1", display: "2", style: { bold: true, fill: "note-2" } }, { raw: 'a"<b>', display: 'a"<b>' }]],
+    { origin: { col: 1, row: 2 }, cut: false },
+    (c) => (c === "note-2" ? "#112233" : c),
+  );
+  assert.ok(html.includes('data-skylines-table="1" data-origin="1,2"'));
+  assert.ok(!html.includes("data-cut"));
+  assert.ok(html.includes('data-raw="=1+1"'));
+  assert.ok(html.includes('font-weight:bold;background-color:#112233'));
+  assert.ok(html.includes('data-raw="a&quot;&lt;b&gt;"'));
+  assert.ok(html.includes(">2</td>"));
+  assert.ok(buildCopyHtml([[{ raw: "x", display: "x" }]], { origin: { col: 0, row: 0 }, cut: true }, (c) => c).includes('data-cut="1"'));
+}
+assert.deepEqual(pasteOffset({ origin: { col: 1, row: 1 }, cut: false }, { col: 3, row: 4 }), { dRows: 3, dCols: 2 });
+assert.deepEqual(pasteOffset({ origin: { col: 1, row: 1 }, cut: true }, { col: 3, row: 4 }), { dRows: 0, dCols: 0 });
+assert.deepEqual(pasteOffset(undefined, { col: 3, row: 4 }), { dRows: 0, dCols: 0 });
+assert.equal(cssColorToHex("#F00"), "#ff0000");
+assert.equal(cssColorToHex("rgb(255, 0, 16)"), "#ff0010");
+assert.equal(cssColorToHex("red"), "#ff0000");
+assert.equal(cssColorToHex("transparent"), null);
+assert.equal(cssColorToHex("windowtext"), null);
+assert.deepEqual(
+  styleFromDeclarations(parseDeclarations("font-weight:bold;background:#ff0000;color:blue;text-align:center;text-decoration:line-through;font-style:italic")),
+  { bold: true, fill: "#ff0000", color: "#0000ff", hAlign: "center", strike: true, italic: true },
+);
+assert.deepEqual(styleFromDeclarations({ "font-weight": "700", background: "url(x.png) no-repeat" }), { bold: true });
+assert.deepEqual(styleFromDeclarations({ "font-weight": "400", "background-color": "transparent" }), {});
+assert.deepEqual(parseClassRules("<!-- td {color:red} .xl65 {font-weight:700;background:#ffff00} td.xl66,.xl67 {text-align:right} -->"), {
+  xl65: { "font-weight": "700", background: "#ffff00" },
+  xl66: { "text-align": "right" },
+  xl67: { "text-align": "right" },
+});
+assert.deepEqual(sanitizeStyle({ bold: true, fill: "note-3", color: "red", hAlign: "up", border: { top: "thin", left: "x" }, evil: 1 }), {
+  bold: true,
+  fill: "note-3",
+  border: { top: "thin" },
+});
+assert.equal(sanitizeStyle({ bold: false }), undefined);
+assert.equal(sanitizeStyle("x"), undefined);
 
 console.log("formula tests passed");
