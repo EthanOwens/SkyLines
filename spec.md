@@ -284,7 +284,7 @@ Test steps:
 
 ### T11 Formula engine: types, comparisons and logic
 
-Status: todo
+Status: done
 Depends on: T5
 Tester: yes, computed cell text is observable
 
@@ -627,3 +627,4 @@ Test steps:
 - [x] T8 Number formats, wrap text and borders
 - [x] T9 Merge cells
 - [x] T10 Table styles
+- [x] T11 Formula engine: types, comparisons and logic

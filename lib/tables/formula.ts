@@ -26,8 +26,9 @@ export function parseCellKey(key: string): CellPos | null {
   return { col: col - 1, row: Number(m[2]) - 1 };
 }
 
-type ErrorCode = "#ERROR!" | "#REF!" | "#DIV/0!" | "#CYCLE!";
+type ErrorCode = "#ERROR!" | "#REF!" | "#DIV/0!" | "#CYCLE!" | "#VALUE!" | "#NAME?";
 
+// Thrown only while tokenizing and parsing; evaluation reports errors as values.
 class FormulaError extends Error {
   readonly code: ErrorCode;
   constructor(code: ErrorCode) {
@@ -36,45 +37,87 @@ class FormulaError extends Error {
   }
 }
 
-type Token =
+type FormulaErr = { err: ErrorCode };
+// null is a blank cell: 0 or "" depending on context.
+type Value = number | string | boolean | null | FormulaErr;
+
+const err = (code: ErrorCode): FormulaErr => ({ err: code });
+const isErr = (v: unknown): v is FormulaErr => typeof v === "object" && v !== null && "err" in v;
+
+type Token = { s: number; e: number } & (
   | { t: "num"; v: number }
+  | { t: "str"; v: string }
   | { t: "ref"; col: number; row: number }
   | { t: "name"; v: string }
   | { t: "err" }
-  | { t: "op"; v: string };
+  | { t: "op"; v: string }
+);
 
-function tokenize(src: string): Token[] {
+const OPERATORS = ["<>", "<=", ">=", "+", "-", "*", "/", "(", ")", ",", ":", "=", "<", ">", "&", "%"];
+
+// Lenient mode (used for rewriting references) skips what it can't read instead of throwing.
+function tokenize(src: string, lenient = false): Token[] {
   const tokens: Token[] = [];
   let i = 0;
   while (i < src.length) {
     const ch = src[i];
+    const s = i;
     if (/\s/.test(ch)) {
       i++;
+    } else if (ch === '"') {
+      let v = "";
+      i++;
+      let closed = false;
+      while (i < src.length) {
+        if (src[i] === '"' && src[i + 1] === '"') {
+          v += '"';
+          i += 2;
+        } else if (src[i] === '"') {
+          closed = true;
+          i++;
+          break;
+        } else {
+          v += src[i++];
+        }
+      }
+      if (!closed && !lenient) throw new FormulaError("#ERROR!");
+      tokens.push({ t: "str", v, s, e: i });
     } else if (/[0-9.]/.test(ch)) {
       const m = /^(\d+\.?\d*|\.\d+)(e[+-]?\d+)?/i.exec(src.slice(i));
-      if (!m) throw new FormulaError("#ERROR!");
-      tokens.push({ t: "num", v: Number(m[0]) });
+      if (!m) {
+        if (!lenient) throw new FormulaError("#ERROR!");
+        i++;
+        continue;
+      }
       i += m[0].length;
+      tokens.push({ t: "num", v: Number(m[0]), s, e: i });
     } else if (/[A-Za-z]/.test(ch)) {
       const m = /^[A-Za-z]+[0-9]*/.exec(src.slice(i));
       const word = m![0].toUpperCase();
       i += word.length;
       const cell = /^([A-Z]+)(\d+)$/.exec(word);
-      if (cell && src[i] !== "(") {
-        const pos = parseCellKey(word);
-        if (!pos || pos.row < 0) throw new FormulaError("#REF!");
-        tokens.push({ t: "ref", ...pos });
+      const pos = cell && src[i] !== "(" ? parseCellKey(word) : null;
+      if (cell && src[i] !== "(" && (!pos || pos.row < 0)) {
+        if (!lenient) throw new FormulaError("#REF!");
+        tokens.push({ t: "name", v: word, s, e: i });
+      } else if (pos) {
+        tokens.push({ t: "ref", ...pos, s, e: i });
       } else {
-        tokens.push({ t: "name", v: word });
+        tokens.push({ t: "name", v: word, s, e: i });
       }
     } else if (src.startsWith("#REF!", i)) {
-      tokens.push({ t: "err" });
       i += 5;
-    } else if ("+-*/(),:".includes(ch)) {
-      tokens.push({ t: "op", v: ch });
-      i++;
+      tokens.push({ t: "err", s, e: i });
     } else {
-      throw new FormulaError("#ERROR!");
+      const op = OPERATORS.find((o) => src.startsWith(o, i));
+      if (op) {
+        i += op.length;
+        tokens.push({ t: "op", v: op, s, e: i });
+      } else if (lenient) {
+        i++;
+      } else {
+        throw new FormulaError("#ERROR!");
+      }
     }
   }
   return tokens;
@@ -82,12 +125,17 @@ function tokenize(src: string): Token[] {
 
 type Node =
   | { t: "num"; v: number }
+  | { t: "str"; v: string }
+  | { t: "bool"; v: boolean }
   | { t: "ref"; col: number; row: number }
   | { t: "range"; a: CellPos; b: CellPos }
-  | { t: "err" }
+  | { t: "err"; code: ErrorCode }
   | { t: "neg"; x: Node }
+  | { t: "pct"; x: Node }
   | { t: "bin"; op: string; l: Node; r: Node }
   | { t: "call"; name: string; args: Node[] };
+
+const COMPARISONS = ["=", "<>", "<", ">", "<=", ">="];
 
 function parse(tokens: Token[]): Node {
   let i = 0;
@@ -98,23 +146,15 @@ function parse(tokens: Token[]): Node {
   const fail = (): never => {
     throw new FormulaError("#ERROR!");
   };
+  const binary = (ops: string[], next: () => Node) => (): Node => {
+    let left = next();
+    while (ops.some(isOp)) {
+      const op = (tokens[i++] as { v: string }).v;
+      left = { t: "bin", op, l: left, r: next() };
+    }
+    return left;
+  };
 
-  function expr(): Node {
-    let left = term();
-    while (isOp("+") || isOp("-")) {
-      const op = (tokens[i++] as { v: string }).v;
-      left = { t: "bin", op, l: left, r: term() };
-    }
-    return left;
-  }
-  function term(): Node {
-    let left = unary();
-    while (isOp("*") || isOp("/")) {
-      const op = (tokens[i++] as { v: string }).v;
-      left = { t: "bin", op, l: left, r: unary() };
-    }
-    return left;
-  }
   function unary(): Node {
     if (isOp("-")) {
       i++;
@@ -124,13 +164,27 @@ function parse(tokens: Token[]): Node {
       i++;
       return unary();
     }
-    return primary();
+    return postfix();
   }
+  function postfix(): Node {
+    let node = primary();
+    while (isOp("%")) {
+      i++;
+      node = { t: "pct", x: node };
+    }
+    return node;
+  }
+  const term = binary(["*", "/"], unary);
+  const additive = binary(["+", "-"], term);
+  const concat = binary(["&"], additive);
+  const expr = binary(COMPARISONS, concat);
+
   function primary(): Node {
     const tok = tokens[i++];
     if (!tok) return fail();
     if (tok.t === "num") return { t: "num", v: tok.v };
-    if (tok.t === "err") return { t: "err" };
+    if (tok.t === "str") return { t: "str", v: tok.v };
+    if (tok.t === "err") return { t: "err", code: "#REF!" };
     if (tok.t === "ref") {
       if (isOp(":")) {
         i++;
@@ -141,7 +195,10 @@ function parse(tokens: Token[]): Node {
       return { t: "ref", col: tok.col, row: tok.row };
     }
     if (tok.t === "name") {
-      if (!isOp("(")) return fail();
+      if (!isOp("(")) {
+        if (tok.v === "TRUE" || tok.v === "FALSE") return { t: "bool", v: tok.v === "TRUE" };
+        return { t: "err", code: "#NAME?" };
+      }
       i++;
       const args: Node[] = [];
       if (!isOp(")")) {
@@ -176,103 +233,299 @@ function numericText(text: string): number | null {
   return Number.isFinite(n) ? n : null;
 }
 
+const EXCEL_EPOCH_MS = Date.UTC(1899, 11, 30);
+
+function isoSerial(text: string): number | null {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(text.trim());
+  if (!m) return null;
+  const [y, mo, d] = [Number(m[1]), Number(m[2]), Number(m[3])];
+  const date = new Date(Date.UTC(y, mo - 1, d));
+  if (date.getUTCFullYear() !== y || date.getUTCMonth() !== mo - 1 || date.getUTCDate() !== d) return null;
+  return (date.getTime() - EXCEL_EPOCH_MS) / 86_400_000;
+}
+
+function toNum(v: Value): number | FormulaErr {
+  if (isErr(v)) return v;
+  if (v === null) return 0;
+  if (typeof v === "number") return v;
+  if (typeof v === "boolean") return v ? 1 : 0;
+  return numericText(v) ?? isoSerial(v) ?? err("#VALUE!");
+}
+
+function toBool(v: Value): boolean | FormulaErr {
+  if (isErr(v)) return v;
+  if (v === null) return false;
+  if (typeof v === "boolean") return v;
+  if (typeof v === "number") return v !== 0;
+  const upper = v.trim().toUpperCase();
+  if (upper === "TRUE") return true;
+  if (upper === "FALSE") return false;
+  return err("#VALUE!");
+}
+
+function toText(v: Exclude<Value, FormulaErr>): string {
+  if (v === null) return "";
+  if (typeof v === "boolean") return v ? "TRUE" : "FALSE";
+  if (typeof v === "number") return formatNumber(v);
+  return v;
+}
+
+function blankLike(v: Exclude<Value, FormulaErr>): number | string | boolean {
+  return typeof v === "string" ? "" : typeof v === "boolean" ? false : 0;
+}
+
+// Numbers sort before text, text before booleans; text compares case-insensitively.
+function compare(l: Exclude<Value, FormulaErr>, r: Exclude<Value, FormulaErr>): number {
+  const a = l ?? blankLike(r);
+  const b = r ?? blankLike(l);
+  const rank = (v: number | string | boolean) => (typeof v === "number" ? 0 : typeof v === "string" ? 1 : 2);
+  if (rank(a) !== rank(b)) return rank(a) - rank(b);
+  const x = typeof a === "string" ? a.toLowerCase() : Number(a);
+  const y = typeof b === "string" ? (b as string).toLowerCase() : Number(b);
+  return x < y ? -1 : x > y ? 1 : 0;
+}
+
 export function formatNumber(n: number): string {
   if (!Number.isFinite(n)) return "#ERROR!";
   return String(parseFloat(n.toFixed(10)));
 }
 
+function displayValue(v: Value): string {
+  if (isErr(v)) return v.err;
+  if (v === null) return "0";
+  if (typeof v === "number") return formatNumber(v);
+  return toText(v);
+}
+
+// Functions get their argument nodes so they can evaluate lazily.
+type FormulaContext = {
+  value: (node: Node) => Value;
+  range: (node: Node & { t: "range" }) => Value[] | FormulaErr;
+};
+type FormulaFunction = (args: Node[], ctx: FormulaContext) => Value;
+
+// Excel semantics: cells in ranges and single references only count when numeric; direct
+// arguments are coerced, and text that isn't a number is #VALUE!.
+function gatherNumbers(args: Node[], ctx: FormulaContext, skipErrors: boolean): number[] | FormulaErr {
+  const out: number[] = [];
+  const add = (v: Value, direct: boolean): FormulaErr | null => {
+    if (isErr(v)) return skipErrors ? null : v;
+    if (!direct) {
+      if (typeof v === "number") out.push(v);
+      return null;
+    }
+    if (v === null) return null;
+    const n = toNum(v);
+    if (isErr(n)) return skipErrors ? null : n;
+    out.push(n);
+    return null;
+  };
+  for (const arg of args) {
+    if (arg.t === "range") {
+      const cells = ctx.range(arg);
+      if (isErr(cells)) return cells;
+      for (const v of cells) {
+        const e = add(v, false);
+        if (e) return e;
+      }
+    } else {
+      const e = add(ctx.value(arg), arg.t !== "ref");
+      if (e) return e;
+    }
+  }
+  return out;
+}
+
+function gatherBooleans(args: Node[], ctx: FormulaContext): boolean[] | FormulaErr {
+  const out: boolean[] = [];
+  for (const arg of args) {
+    const inRange = arg.t === "range";
+    const values = inRange ? ctx.range(arg) : [ctx.value(arg)];
+    if (isErr(values)) return values;
+    for (const v of values) {
+      if (isErr(v)) return v;
+      if (inRange || arg.t === "ref") {
+        if (typeof v === "boolean") out.push(v);
+        else if (typeof v === "number") out.push(v !== 0);
+        continue;
+      }
+      const b = toBool(v);
+      if (isErr(b)) return b;
+      out.push(b);
+    }
+  }
+  return out.length ? out : err("#VALUE!");
+}
+
+function numeric(fn: (values: number[]) => Value): FormulaFunction {
+  return (args, ctx) => {
+    const values = gatherNumbers(args, ctx, false);
+    return isErr(values) ? values : fn(values);
+  };
+}
+
+const total = (values: number[]) => values.reduce((a, b) => a + b, 0);
+
+const FUNCTIONS = new Map<string, FormulaFunction>([
+  ["SUM", numeric(total)],
+  ["AVERAGE", numeric((v) => (v.length ? total(v) / v.length : err("#DIV/0!")))],
+  ["MIN", numeric((v) => (v.length ? Math.min(...v) : 0))],
+  ["MAX", numeric((v) => (v.length ? Math.max(...v) : 0))],
+  [
+    "COUNT",
+    (args, ctx) => {
+      const values = gatherNumbers(args, ctx, true);
+      return isErr(values) ? values : values.length;
+    },
+  ],
+  [
+    "IF",
+    (args, ctx) => {
+      if (args.length < 2 || args.length > 3) return err("#ERROR!");
+      const cond = toBool(ctx.value(args[0]));
+      if (isErr(cond)) return cond;
+      if (cond) return ctx.value(args[1]);
+      return args.length === 3 ? ctx.value(args[2]) : false;
+    },
+  ],
+  [
+    "IFERROR",
+    (args, ctx) => {
+      if (args.length !== 2) return err("#ERROR!");
+      const v = ctx.value(args[0]);
+      return isErr(v) ? ctx.value(args[1]) : v;
+    },
+  ],
+  [
+    "AND",
+    (args, ctx) => {
+      const values = gatherBooleans(args, ctx);
+      return isErr(values) ? values : values.every(Boolean);
+    },
+  ],
+  [
+    "OR",
+    (args, ctx) => {
+      const values = gatherBooleans(args, ctx);
+      return isErr(values) ? values : values.some(Boolean);
+    },
+  ],
+  [
+    "NOT",
+    (args, ctx) => {
+      if (args.length !== 1) return err("#ERROR!");
+      const b = toBool(ctx.value(args[0]));
+      return isErr(b) ? b : !b;
+    },
+  ],
+]);
+
 // Returns a function that displays a cell: formulas evaluated, other text as typed.
 // Results are cached per call, so build one per render.
 export function createCellDisplay(cells: CellMap, cols: number, rows: number) {
-  const cache = new Map<string, number | FormulaError>();
+  const cache = new Map<string, Value>();
   const visiting = new Set<string>();
 
   function inGrid(p: CellPos) {
     return p.col >= 0 && p.row >= 0 && p.col < cols && p.row < rows;
   }
 
-  // null means a blank or text cell, which ranges skip and arithmetic reads as 0.
-  function cellNumber(pos: CellPos): number | null {
-    if (!inGrid(pos)) throw new FormulaError("#REF!");
+  function cellValue(pos: CellPos): Value {
+    if (!inGrid(pos)) return err("#REF!");
     const key = cellKey(pos.col, pos.row);
     const text = cells[key] ?? "";
-    if (!text.startsWith("=")) return numericText(text);
-    const cached = cache.get(key);
-    if (cached instanceof FormulaError) throw cached;
-    if (cached !== undefined) return cached;
-    if (visiting.has(key)) throw new FormulaError("#CYCLE!");
+    if (text.startsWith("=")) return formulaValue(key, text);
+    if (text === "") return null;
+    const upper = text.trim().toUpperCase();
+    if (upper === "TRUE" || upper === "FALSE") return upper === "TRUE";
+    return numericText(text) ?? text;
+  }
+
+  function formulaValue(key: string, text: string): Value {
+    if (cache.has(key)) return cache.get(key)!;
+    if (visiting.has(key)) return err("#CYCLE!");
     visiting.add(key);
+    let value: Value;
     try {
-      const value = evaluate(parse(tokenize(text.slice(1))));
-      cache.set(key, value);
-      return value;
+      value = evaluate(parse(tokenize(text.slice(1))));
     } catch (e) {
       if (!(e instanceof FormulaError)) throw e;
-      cache.set(key, e);
-      throw e;
+      value = err(e.code);
     } finally {
       visiting.delete(key);
     }
+    cache.set(key, value);
+    return value;
   }
 
-  function scalar(node: Node): number {
-    if (node.t === "range") throw new FormulaError("#ERROR!");
-    return evaluate(node);
-  }
-
-  function collect(node: Node, out: number[]) {
-    if (node.t === "range") {
-      if (!inGrid(node.a) || !inGrid(node.b)) throw new FormulaError("#REF!");
-      for (let r = Math.min(node.a.row, node.b.row); r <= Math.max(node.a.row, node.b.row); r++) {
-        for (let c = Math.min(node.a.col, node.b.col); c <= Math.max(node.a.col, node.b.col); c++) {
-          const v = cellNumber({ col: c, row: r });
-          if (v !== null) out.push(v);
-        }
+  function range(node: Node & { t: "range" }): Value[] | FormulaErr {
+    if (!inGrid(node.a) || !inGrid(node.b)) return err("#REF!");
+    const out: Value[] = [];
+    for (let r = Math.min(node.a.row, node.b.row); r <= Math.max(node.a.row, node.b.row); r++) {
+      for (let c = Math.min(node.a.col, node.b.col); c <= Math.max(node.a.col, node.b.col); c++) {
+        out.push(cellValue({ col: c, row: r }));
       }
-    } else {
-      out.push(evaluate(node));
     }
+    return out;
   }
 
-  function evaluate(node: Node): number {
+  const ctx: FormulaContext = { value: evaluate, range };
+
+  function evaluate(node: Node): Value {
     switch (node.t) {
       case "num":
+      case "str":
+      case "bool":
         return node.v;
       case "err":
-        throw new FormulaError("#REF!");
+        return err(node.code);
       case "ref":
-        return cellNumber(node) ?? 0;
+        return cellValue(node);
       case "range":
-        throw new FormulaError("#ERROR!");
-      case "neg":
-        return -scalar(node.x);
+        return err("#VALUE!");
+      case "neg": {
+        const n = toNum(evaluate(node.x));
+        return isErr(n) ? n : -n;
+      }
+      case "pct": {
+        const n = toNum(evaluate(node.x));
+        return isErr(n) ? n : n / 100;
+      }
       case "bin": {
-        const l = scalar(node.l);
-        const r = scalar(node.r);
-        if (node.op === "+") return l + r;
-        if (node.op === "-") return l - r;
-        if (node.op === "*") return l * r;
-        if (r === 0) throw new FormulaError("#DIV/0!");
-        return l / r;
+        const l = evaluate(node.l);
+        if (isErr(l)) return l;
+        const r = evaluate(node.r);
+        if (isErr(r)) return r;
+        if (node.op === "&") return toText(l) + toText(r);
+        if (COMPARISONS.includes(node.op)) {
+          const c = compare(l, r);
+          switch (node.op) {
+            case "=":
+              return c === 0;
+            case "<>":
+              return c !== 0;
+            case "<":
+              return c < 0;
+            case ">":
+              return c > 0;
+            case "<=":
+              return c <= 0;
+            default:
+              return c >= 0;
+          }
+        }
+        const a = toNum(l);
+        if (isErr(a)) return a;
+        const b = toNum(r);
+        if (isErr(b)) return b;
+        if (node.op === "+") return a + b;
+        if (node.op === "-") return a - b;
+        if (node.op === "*") return a * b;
+        return b === 0 ? err("#DIV/0!") : a / b;
       }
       case "call": {
-        const values: number[] = [];
-        for (const arg of node.args) collect(arg, values);
-        switch (node.name) {
-          case "SUM":
-            return values.reduce((a, b) => a + b, 0);
-          case "AVERAGE":
-            if (values.length === 0) throw new FormulaError("#DIV/0!");
-            return values.reduce((a, b) => a + b, 0) / values.length;
-          case "MIN":
-            return values.length ? Math.min(...values) : 0;
-          case "MAX":
-            return values.length ? Math.max(...values) : 0;
-          case "COUNT":
-            return values.length;
-          default:
-            throw new FormulaError("#ERROR!");
-        }
+        const fn = FUNCTIONS.get(node.name);
+        return fn ? fn(node.args, ctx) : err("#NAME?");
       }
     }
   }
@@ -280,14 +533,7 @@ export function createCellDisplay(cells: CellMap, cols: number, rows: number) {
   return (key: string): string => {
     const text = cells[key] ?? "";
     if (!text.startsWith("=")) return text;
-    const pos = parseCellKey(key);
-    if (!pos) return "#ERROR!";
-    try {
-      return formatNumber(cellNumber(pos) ?? 0);
-    } catch (e) {
-      if (e instanceof FormulaError) return e.code;
-      throw e;
-    }
+    return displayValue(formulaValue(key, text));
   };
 }
 
@@ -295,10 +541,13 @@ export function createCellDisplay(cells: CellMap, cols: number, rows: number) {
 // null when the referenced cell no longer exists (the reference becomes #REF!).
 export function rewriteFormulaRefs(text: string, map: (pos: CellPos) => CellPos | null): string {
   if (!text.startsWith("=")) return text;
-  return text.replace(/(?<![A-Za-z0-9_#])([A-Za-z]+)(\d+)(?![A-Za-z0-9_(])/g, (match) => {
-    const pos = parseCellKey(match.toUpperCase());
-    if (!pos || pos.row < 0) return match;
-    const moved = map(pos);
-    return moved ? cellKey(moved.col, moved.row) : "#REF!";
-  });
+  let out = "=";
+  let last = 1;
+  for (const tok of tokenize(text.slice(1), true)) {
+    if (tok.t !== "ref") continue;
+    const moved = map(tok);
+    out += text.slice(last, tok.s + 1) + (moved ? cellKey(moved.col, moved.row) : "#REF!");
+    last = tok.e + 1;
+  }
+  return out + text.slice(last);
 }
