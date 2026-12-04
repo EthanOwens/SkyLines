@@ -25,7 +25,8 @@ import {
 } from "@/lib/tables/grid";
 import {
   clearRanges,
-  deleteLinesAt,
+  deleteAtSelection,
+  insertAtSelection,
   insertLine as insertLineAction,
   pasteText,
   setCellValue,
@@ -33,7 +34,7 @@ import {
 import { suppressReenterEditAfterEndingSession } from "../RichTextTool";
 import type { TableShape } from "../TableShape";
 import { AddLineButtons } from "./AddLineButtons";
-import { TableContextMenu } from "./TableContextMenu";
+import { TableContextMenu, type TableMenuItem } from "./TableContextMenu";
 import { TableGrid, gutterStyle } from "./TableGrid";
 import { startDragSelect, startMove, startResize, type MoveDrop } from "./gridDrag";
 import { useTableSelection } from "./useTableSelection";
@@ -43,7 +44,7 @@ export function TableShapeComponent({ shape }: { shape: TableShape }) {
   const isEditing = useIsEditing(shape.id);
   const gridRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
-  const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
+  const [menu, setMenu] = useState<{ x: number; y: number; header: string | null } | null>(null);
   const dragCleanupRef = useRef<(() => void) | null>(null);
   const [moveDrop, setMoveDrop] = useState<MoveDrop | null>(null);
   const [editingCell, setEditingCell] = useState<(Pos & { value: string }) | null>(null);
@@ -67,9 +68,7 @@ export function TableShapeComponent({ shape }: { shape: TableShape }) {
     lineSelected,
     selectedIndices,
     setAnchor,
-    setAnchorRaw,
     setFocus,
-    setMulti,
     select,
     toggleLine,
   } = sel;
@@ -119,35 +118,40 @@ export function TableShapeComponent({ shape }: { shape: TableShape }) {
     gridRef.current?.focus();
   }
 
-  function insertLine(axis: Axis, after: boolean, atEnd = false) {
-    const lo = axis === "col" ? range.c0 : range.r0;
-    const hi = axis === "col" ? range.c1 : range.r1;
-    insertLineAction(editor, shape.id, axis, atEnd ? "end" : after ? hi + 1 : lo);
-    if (!after && !atEnd) {
-      const shift = (p: Pos): Pos => (axis === "col" ? { ...p, col: p.col + 1 } : { ...p, row: p.row + 1 });
-      setAnchorRaw(shift(selected));
-      setFocus(shift(focused));
-    }
-  }
-
-  function deleteLine(axis: Axis) {
-    if (deleteLinesAt(editor, shape.id, axis, selectedIndices(axis))) setMulti(null);
-  }
-
-  function copyRange(e: React.ClipboardEvent, cut: boolean) {
-    if (!isEditing || editingCell) return;
-    e.preventDefault();
-    e.stopPropagation();
+  function selectionTsv() {
     const axis = multi?.axis;
-    const tsv = axis
+    return axis
       ? toTsv(
           cells,
           axis === "row" ? selectedIndices("row") : span(0, rows - 1),
           axis === "col" ? selectedIndices("col") : span(0, cols - 1),
         )
       : toTsv(cells, span(range.r0, range.r1), span(range.c0, range.c1));
-    e.clipboardData.setData("text/plain", tsv);
+  }
+
+  function copyRange(e: React.ClipboardEvent, cut: boolean) {
+    if (!isEditing || editingCell) return;
+    e.preventDefault();
+    e.stopPropagation();
+    e.clipboardData.setData("text/plain", selectionTsv());
     if (cut) clearRanges(editor, shape.id, allRanges);
+  }
+
+  async function copyFromMenu(cut: boolean) {
+    const { writeText } = await import("@tauri-apps/plugin-clipboard-manager");
+    await writeText(selectionTsv());
+    if (cut) clearRanges(editor, shape.id, allRanges);
+  }
+
+  async function pasteFromMenu() {
+    const { readText } = await import("@tauri-apps/plugin-clipboard-manager");
+    const text = await readText();
+    if (!text) return;
+    const origin = selected;
+    const pasted = pasteText(editor, shape.id, text, origin);
+    if (!pasted) return;
+    setAnchor(origin);
+    setFocus({ col: pasted.c1, row: pasted.r1 });
   }
 
   function pasteBlock(e: React.ClipboardEvent<HTMLDivElement>) {
@@ -343,20 +347,86 @@ export function TableShapeComponent({ shape }: { shape: TableShape }) {
   }
 
   const interactive = isEditing ? stopEventPropagation : undefined;
-  const menuItems = [
-    { label: "Insert row above", run: () => insertLine("row", false), disabled: rows >= MAX_ROWS },
-    { label: "Insert row below", run: () => insertLine("row", true), disabled: rows >= MAX_ROWS },
-    { label: "Insert column left", run: () => insertLine("col", false), disabled: cols >= MAX_COLUMNS },
-    { label: "Insert column right", run: () => insertLine("col", true), disabled: cols >= MAX_COLUMNS },
-    { label: "Delete row", run: () => deleteLine("row"), disabled: selectedIndices("row").length >= rows },
-    { label: "Delete column", run: () => deleteLine("col"), disabled: selectedIndices("col").length >= cols },
-    { label: "Clear cells", run: () => clearRanges(editor, shape.id, allRanges), disabled: false },
+  const rowCount = selectedIndices("row").length;
+  const colCount = selectedIndices("col").length;
+  const headerKind = menu?.header;
+  const showRows = headerKind !== "col";
+  const showCols = headerKind !== "row";
+  const lineMenu = [
+    {
+      label: "Insert",
+      children: [
+        ...(showRows
+          ? [
+              {
+                label: "Row above",
+                run: () => insertAtSelection(editor, shape.id, "row", false),
+                disabled: rows >= MAX_ROWS,
+              },
+              {
+                label: "Row below",
+                run: () => insertAtSelection(editor, shape.id, "row", true),
+                disabled: rows >= MAX_ROWS,
+              },
+            ]
+          : []),
+        ...(showCols
+          ? [
+              {
+                label: "Column left",
+                run: () => insertAtSelection(editor, shape.id, "col", false),
+                disabled: cols >= MAX_COLUMNS,
+              },
+              {
+                label: "Column right",
+                run: () => insertAtSelection(editor, shape.id, "col", true),
+                disabled: cols >= MAX_COLUMNS,
+              },
+            ]
+          : []),
+      ],
+    },
+    {
+      label: "Delete",
+      children: [
+        ...(showRows
+          ? [
+              {
+                label: rowCount > 1 ? "Rows" : "Row",
+                run: () => deleteAtSelection(editor, shape.id, "row"),
+                disabled: rowCount >= rows,
+              },
+            ]
+          : []),
+        ...(showCols
+          ? [
+              {
+                label: colCount > 1 ? "Columns" : "Column",
+                run: () => deleteAtSelection(editor, shape.id, "col"),
+                disabled: colCount >= cols,
+              },
+            ]
+          : []),
+      ],
+    },
+    { label: "Clear", run: () => clearRanges(editor, shape.id, allRanges) },
   ];
+  const menuItems: TableMenuItem[] =
+    headerKind && headerKind !== "all"
+      ? lineMenu
+      : [
+          ...lineMenu,
+          { separator: true },
+          { label: "Cut", run: () => void copyFromMenu(true) },
+          { label: "Copy", run: () => void copyFromMenu(false) },
+          { label: "Paste", run: () => void pasteFromMenu() },
+        ];
 
   return (
     <HTMLContainer id={shape.id}>
       <div
         ref={gridRef}
+        data-table-grid={shape.id}
         tabIndex={-1}
         onKeyDown={(e) => {
           onGridKeyDown(e);
@@ -372,7 +442,8 @@ export function TableShapeComponent({ shape }: { shape: TableShape }) {
           if (!isEditing || !(e.target as HTMLElement).closest("[data-cell], [data-header]")) return;
           e.preventDefault();
           e.stopPropagation();
-          setMenu({ x: e.clientX, y: e.clientY });
+          const header = (e.target as HTMLElement).closest<HTMLElement>("[data-header]")?.dataset.header ?? null;
+          setMenu({ x: e.clientX, y: e.clientY, header });
         }}
         style={{
           width: shape.props.w,
@@ -446,7 +517,7 @@ export function TableShapeComponent({ shape }: { shape: TableShape }) {
         h={shape.props.h}
         cols={cols}
         rows={rows}
-        onAdd={(axis) => insertLine(axis, true, true)}
+        onAdd={(axis) => insertLineAction(editor, shape.id, axis, "end")}
       />
       {menu && <TableContextMenu position={menu} items={menuItems} onClose={closeMenu} onRun={runMenuItem} />}
     </HTMLContainer>

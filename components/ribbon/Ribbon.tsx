@@ -20,6 +20,7 @@ import {
   type TLDefaultSizeStyle,
 } from "@tldraw/tldraw";
 import { resumeEditingWithRichTextTool, switchToToolExplicitly } from "@/components/canvas/RichTextTool";
+import { TableTab } from "./TableTab";
 import { StickyNotesHome } from "@/components/sticky/StickyNotesHome";
 import { cn } from "@/lib/utils";
 import { useAppStore } from "@/stores/appStore";
@@ -57,7 +58,7 @@ import {
 
 // The Draw tab only appears on /canvas.
 
-type RibbonTab = "insert" | "format" | "draw";
+type RibbonTab = "insert" | "format" | "draw" | "table";
 
 // Same trailing-slash normalization as AppShell (trailingSlash: true).
 function normalizePathname(pathname: string | null): string | null {
@@ -566,21 +567,50 @@ export function Ribbon() {
   const [activeTab, setActiveTab] = useState<RibbonTab>("insert");
   const [stickyHomeOpen, setStickyHomeOpen] = useState(false);
 
+  const tableEditing = useValue(
+    "ribbon: a table is being edited",
+    () => {
+      const id = activeCanvasEditor?.getEditingShapeId();
+      return !!id && activeCanvasEditor?.getShape(id)?.type === "table";
+    },
+    [activeCanvasEditor],
+  );
+  // Editing starting selects the Table tab; activeTab keeps the previous tab, which shows
+  // again once editing ends. Adjusted during render so the tab never flashes the wrong body.
+  const [seenTableEditing, setSeenTableEditing] = useState(false);
+  const [tableTabOpen, setTableTabOpen] = useState(false);
+  if (tableEditing !== seenTableEditing) {
+    setSeenTableEditing(tableEditing);
+    setTableTabOpen(tableEditing);
+  }
+  const showTableTab = tableEditing && tableTabOpen;
+
   // Fall back to Insert if the Draw tab is open when leaving /canvas.
-  const effectiveTab = activeTab === "draw" && !isCanvasRoute ? "insert" : activeTab;
+  const userTab = activeTab === "draw" && !isCanvasRoute ? "insert" : activeTab;
+  const effectiveTab: RibbonTab = showTableTab ? "table" : userTab;
 
   const tabs: { id: RibbonTab; label: string }[] = [
     { id: "insert", label: "Insert" },
     { id: "format", label: "Format" },
     ...(isCanvasRoute ? ([{ id: "draw", label: "Draw" }] as const) : []),
+    ...(tableEditing ? ([{ id: "table", label: "Table" }] as const) : []),
   ];
+
+  function selectTab(id: RibbonTab) {
+    if (id === "table") {
+      setTableTabOpen(true);
+      return;
+    }
+    setTableTabOpen(false);
+    setActiveTab(id);
+  }
 
   // Leaving the Draw tab returns the canvas to the rich-text tool, deferred
   // while a drag is in flight or something is selected (switching then would
   // break resize, rotate and Delete).
   useEffect(() => {
-    if (effectiveTab === "draw") return;
-    if (!activeCanvasEditor) return;
+    // Table editing keeps the tool as it is; switching tools would end the edit.
+    if (userTab === "draw" || !activeCanvasEditor) return;
 
     const shouldDeferReturnToRichText = (editor: Editor) =>
       editor.inputs.getIsPointing() ||
@@ -610,7 +640,7 @@ export function Ribbon() {
       stop();
       activeCanvasEditor.disposables.delete(stop);
     };
-  }, [effectiveTab, activeCanvasEditor]);
+  }, [userTab, activeCanvasEditor]);
 
   return (
     <div className="flex h-24 flex-col border-b border-border bg-background">
@@ -620,7 +650,7 @@ export function Ribbon() {
           <button
             key={tab.id}
             type="button"
-            onClick={() => setActiveTab(tab.id)}
+            onClick={() => selectTab(tab.id)}
             className={cn(
               "rounded-t-md px-3 py-1 text-sm transition-colors",
               effectiveTab === tab.id
@@ -644,6 +674,7 @@ export function Ribbon() {
         {effectiveTab === "insert" && <InsertTab />}
         {effectiveTab === "format" && <FormatTab />}
         {effectiveTab === "draw" && <DrawTab />}
+        {effectiveTab === "table" && activeCanvasEditor && <TableTab editor={activeCanvasEditor} />}
       </div>
     </div>
   );

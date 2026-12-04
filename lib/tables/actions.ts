@@ -3,6 +3,7 @@
 
 import type { Editor, TLShapeId } from "@tldraw/tldraw";
 import type { TableShape } from "@/components/canvas/TableShape";
+import { useAppStore } from "@/stores/appStore";
 import { cellKey } from "./formula.ts";
 import {
   MAX_COLUMNS,
@@ -10,6 +11,7 @@ import {
   deleteLines,
   insertLines,
   parseTsv,
+  span,
   withSize,
   type Axis,
   type Grid,
@@ -114,4 +116,66 @@ export function pasteText(editor: Editor, shapeId: TLShapeId, text: string, orig
     c1: Math.min(MAX_COLUMNS - 1, origin.col + blockCols - 1),
     r1: Math.min(MAX_ROWS - 1, origin.row + block.length - 1),
   };
+}
+
+// The store's selection for this table, clamped to the grid, as ranges. Null when another
+// table (or none) owns it.
+export function selectionFor(editor: Editor, shapeId: TLShapeId) {
+  const table = useAppStore.getState().activeTable;
+  const shape = editor.getShape<TableShape>(shapeId);
+  if (!table || table.shapeId !== shapeId || !shape) return null;
+  const cols = shape.props.colWidths.length;
+  const rows = shape.props.rowHeights.length;
+  const clamp = (p: Pos): Pos => ({
+    col: Math.max(0, Math.min(cols - 1, p.col)),
+    row: Math.max(0, Math.min(rows - 1, p.row)),
+  });
+  const anchor = clamp(table.anchor);
+  const focus = clamp(table.focus);
+  const range: Range = {
+    c0: Math.min(anchor.col, focus.col),
+    c1: Math.max(anchor.col, focus.col),
+    r0: Math.min(anchor.row, focus.row),
+    r1: Math.max(anchor.row, focus.row),
+  };
+  const ranges = table.multi ? [...table.multi.ranges, range] : [range];
+  return { table, anchor, focus, range, ranges, cols, rows };
+}
+
+export function selectedIndices(ranges: Range[], axis: Axis) {
+  return [...new Set(ranges.flatMap((r) => (axis === "col" ? span(r.c0, r.c1) : span(r.r0, r.r1))))].sort(
+    (a, b) => a - b,
+  );
+}
+
+// Inserts a line before or after the selected lines. Inserting before shifts the selection
+// so it stays on the same cells.
+export function insertAtSelection(editor: Editor, shapeId: TLShapeId, axis: Axis, after: boolean) {
+  const sel = selectionFor(editor, shapeId);
+  if (!sel) return;
+  const lo = axis === "col" ? sel.range.c0 : sel.range.r0;
+  const hi = axis === "col" ? sel.range.c1 : sel.range.r1;
+  insertLine(editor, shapeId, axis, after ? hi + 1 : lo);
+  if (after) return;
+  const shift = (p: Pos): Pos => (axis === "col" ? { ...p, col: p.col + 1 } : { ...p, row: p.row + 1 });
+  useAppStore.getState().setActiveTable({ ...sel.table, anchor: shift(sel.anchor), focus: shift(sel.focus) });
+}
+
+export function deleteAtSelection(editor: Editor, shapeId: TLShapeId, axis: Axis) {
+  const sel = selectionFor(editor, shapeId);
+  if (!sel || !deleteLinesAt(editor, shapeId, axis, selectedIndices(sel.ranges, axis))) return;
+  useAppStore.getState().setActiveTable({ ...sel.table, multi: null });
+}
+
+export function clearSelection(editor: Editor, shapeId: TLShapeId) {
+  const sel = selectionFor(editor, shapeId);
+  if (sel) clearRanges(editor, shapeId, sel.ranges);
+}
+
+export function tableGridElement(shapeId: TLShapeId) {
+  return document.querySelector<HTMLElement>(`[data-table-grid="${shapeId}"]`);
+}
+
+export function focusTableGrid(shapeId: TLShapeId) {
+  tableGridElement(shapeId)?.focus();
 }

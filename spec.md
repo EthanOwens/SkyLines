@@ -169,7 +169,7 @@ Test steps:
 
 ### T6 Table ribbon tab and nested right-click menus
 
-Status: todo
+Status: done
 Depends on: T5
 Tester: yes, tab switching and menu structure are observable in the DOM
 
@@ -622,3 +622,4 @@ Test steps:
 - [x] T3 Text boxes don't vanish while dragged
 - [x] T4 Rename and safely delete themes
 - [x] T5 Table code split and selection in the store
+- [x] T6 Table ribbon tab and nested right-click menus
