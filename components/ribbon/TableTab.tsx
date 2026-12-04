@@ -1,7 +1,24 @@
 "use client";
 
+import { useState } from "react";
+import { Popover } from "@base-ui/react/popover";
 import { useValue, type Editor, type TLShapeId } from "@tldraw/tldraw";
-import { ChevronDown, Eraser } from "lucide-react";
+import {
+  AlignCenter,
+  AlignLeft,
+  AlignRight,
+  AlignVerticalJustifyCenter,
+  AlignVerticalJustifyEnd,
+  AlignVerticalJustifyStart,
+  Bold,
+  ChevronDown,
+  Eraser,
+  Italic,
+  PaintBucket,
+  Strikethrough,
+  Type,
+} from "lucide-react";
+import { HexColorInput, HexColorPicker } from "react-colorful";
 import type { TableShape } from "@/components/canvas/TableShape";
 import { Button } from "@/components/ui/button";
 import {
@@ -11,7 +28,9 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { NOTE_COLOR_SLOTS, getNotePaletteSize, noteColorVar } from "@/lib/colors/noteColors";
 import {
+  applyStyle,
   clearSelection,
   deleteAtSelection,
   focusTableGrid,
@@ -19,8 +38,11 @@ import {
   selectedIndices,
   selectionFor,
   tableGridElement,
+  toggleStyle,
 } from "@/lib/tables/actions";
+import { cellKey } from "@/lib/tables/formula";
 import { MAX_COLUMNS, MAX_ROWS } from "@/lib/tables/grid";
+import { DEFAULT_FONT_SIZE, FONT_SIZES, cssColor, type CellStyle } from "@/lib/tables/styles";
 import { useAppStore } from "@/stores/appStore";
 
 function Group({ label, children }: { label: string; children?: React.ReactNode }) {
@@ -68,6 +90,219 @@ function LineDropdown({ label, shapeId, items }: { label: string; shapeId: TLSha
   );
 }
 
+function FormatButton({
+  field,
+  label,
+  active,
+  onPress,
+  children,
+}: {
+  field: string;
+  label: string;
+  active: boolean;
+  onPress: () => void;
+  children: React.ReactNode;
+}) {
+  return (
+    <Tooltip>
+      <TooltipTrigger
+        render={
+          <Button
+            variant={active ? "secondary" : "ghost"}
+            size="icon"
+            className="h-7 w-7"
+            aria-label={label}
+            aria-pressed={active}
+            data-table-format={field}
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={onPress}
+          >
+            {children}
+          </Button>
+        }
+      />
+      <TooltipContent>{label}</TooltipContent>
+    </Tooltip>
+  );
+}
+
+// Palette swatches, "None" and a custom color applied with one button so it is one undo step.
+function ColorDropdown({
+  field,
+  label,
+  value,
+  icon,
+  onPick,
+}: {
+  field: string;
+  label: string;
+  value: string | undefined;
+  icon: React.ReactNode;
+  onPick: (color: string | undefined) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const [custom, setCustom] = useState("#3b82f6");
+  const slots = NOTE_COLOR_SLOTS.slice(0, getNotePaletteSize());
+  const pick = (color: string | undefined) => {
+    setOpen(false);
+    onPick(color);
+  };
+  return (
+    <Popover.Root open={open} onOpenChange={setOpen}>
+      <Popover.Trigger
+        render={
+          <Button
+            variant="ghost"
+            size="sm"
+            className="h-7 gap-1 px-1.5"
+            aria-label={label}
+            data-table-format={field}
+            onMouseDown={(e) => e.preventDefault()}
+          >
+            <span className="flex flex-col items-center">
+              {icon}
+              <span
+                className="mt-px h-0.5 w-3.5 rounded-full border border-border"
+                style={{ background: value ? cssColor(value) : "transparent" }}
+              />
+            </span>
+            <ChevronDown className="h-2.5 w-2.5" />
+          </Button>
+        }
+      />
+      <Popover.Portal>
+        <Popover.Positioner side="bottom" align="start" sideOffset={4} className="isolate z-50">
+          <Popover.Popup
+            data-table-color-popup={field}
+            className="flex w-48 flex-col gap-2 rounded-lg bg-popover p-2 text-popover-foreground shadow-md ring-1 ring-foreground/10 outline-none"
+          >
+            <div className="grid grid-cols-4 gap-1">
+              {slots.map((slot) => (
+                <button
+                  key={slot}
+                  type="button"
+                  data-table-color={slot}
+                  aria-label={slot}
+                  className="h-6 w-6 rounded-full border border-border"
+                  style={{ background: noteColorVar(slot) }}
+                  onClick={() => pick(slot)}
+                />
+              ))}
+            </div>
+            <button
+              type="button"
+              data-table-color="none"
+              className="rounded-md px-2 py-1 text-left text-xs hover:bg-accent"
+              onClick={() => pick(undefined)}
+            >
+              None
+            </button>
+            <div className="flex flex-col gap-1.5 border-t border-border pt-2">
+              <HexColorPicker color={custom} onChange={setCustom} style={{ width: "100%", height: 100 }} />
+              <div className="flex items-center gap-1.5">
+                <HexColorInput
+                  color={custom}
+                  onChange={setCustom}
+                  prefixed
+                  data-table-color-hex=""
+                  className="h-7 min-w-0 flex-1 rounded-md border border-input bg-transparent px-2 text-xs outline-none"
+                />
+                <button
+                  type="button"
+                  data-table-color="custom"
+                  className="h-7 rounded-md border border-input px-2 text-xs hover:bg-accent"
+                  onClick={() => pick(custom.toLowerCase())}
+                >
+                  Apply
+                </button>
+              </div>
+            </div>
+          </Popover.Popup>
+        </Popover.Positioner>
+      </Popover.Portal>
+    </Popover.Root>
+  );
+}
+
+function FormatGroup({
+  editor,
+  shapeId,
+  style,
+  act,
+}: {
+  editor: Editor;
+  shapeId: TLShapeId;
+  style: CellStyle;
+  act: (run: () => void) => () => void;
+}) {
+  const align = (field: "hAlign" | "vAlign", value: "left" | "center" | "right" | "top" | "middle" | "bottom") =>
+    act(() => applyStyle(editor, shapeId, { [field]: style[field] === value ? undefined : value }));
+  return (
+    <Group label="Format">
+      <FormatButton field="bold" label="Bold" active={!!style.bold} onPress={act(() => toggleStyle(editor, shapeId, "bold"))}>
+        <Bold className="h-3.5 w-3.5" />
+      </FormatButton>
+      <FormatButton field="italic" label="Italic" active={!!style.italic} onPress={act(() => toggleStyle(editor, shapeId, "italic"))}>
+        <Italic className="h-3.5 w-3.5" />
+      </FormatButton>
+      <FormatButton field="strike" label="Strikethrough" active={!!style.strike} onPress={act(() => toggleStyle(editor, shapeId, "strike"))}>
+        <Strikethrough className="h-3.5 w-3.5" />
+      </FormatButton>
+      <select
+        aria-label="Font size"
+        data-table-format="fontSize"
+        value={style.fontSize ?? DEFAULT_FONT_SIZE}
+        onChange={(e) => {
+          const size = Number(e.target.value);
+          act(() => applyStyle(editor, shapeId, { fontSize: size === DEFAULT_FONT_SIZE ? undefined : size }))();
+        }}
+        className="h-7 rounded-md border border-input bg-transparent px-1 text-xs"
+      >
+        {(FONT_SIZES.includes(style.fontSize ?? DEFAULT_FONT_SIZE)
+          ? FONT_SIZES
+          : [...FONT_SIZES, style.fontSize!].sort((a, b) => a - b)
+        ).map((size) => (
+          <option key={size} value={size}>
+            {size}
+          </option>
+        ))}
+      </select>
+      <ColorDropdown
+        field="color"
+        label="Text color"
+        value={style.color}
+        icon={<Type className="h-3.5 w-3.5" />}
+        onPick={(color) => act(() => applyStyle(editor, shapeId, { color }))()}
+      />
+      <ColorDropdown
+        field="fill"
+        label="Fill color"
+        value={style.fill}
+        icon={<PaintBucket className="h-3.5 w-3.5" />}
+        onPick={(fill) => act(() => applyStyle(editor, shapeId, { fill }))()}
+      />
+      <FormatButton field="hAlign-left" label="Align left" active={style.hAlign === "left"} onPress={align("hAlign", "left")}>
+        <AlignLeft className="h-3.5 w-3.5" />
+      </FormatButton>
+      <FormatButton field="hAlign-center" label="Align center" active={style.hAlign === "center"} onPress={align("hAlign", "center")}>
+        <AlignCenter className="h-3.5 w-3.5" />
+      </FormatButton>
+      <FormatButton field="hAlign-right" label="Align right" active={style.hAlign === "right"} onPress={align("hAlign", "right")}>
+        <AlignRight className="h-3.5 w-3.5" />
+      </FormatButton>
+      <FormatButton field="vAlign-top" label="Align top" active={style.vAlign === "top"} onPress={align("vAlign", "top")}>
+        <AlignVerticalJustifyStart className="h-3.5 w-3.5" />
+      </FormatButton>
+      <FormatButton field="vAlign-middle" label="Align middle" active={style.vAlign === "middle"} onPress={align("vAlign", "middle")}>
+        <AlignVerticalJustifyCenter className="h-3.5 w-3.5" />
+      </FormatButton>
+      <FormatButton field="vAlign-bottom" label="Align bottom" active={style.vAlign === "bottom"} onPress={align("vAlign", "bottom")}>
+        <AlignVerticalJustifyEnd className="h-3.5 w-3.5" />
+      </FormatButton>
+    </Group>
+  );
+}
+
 export function TableTab({ editor }: { editor: Editor }) {
   const activeTable = useAppStore((s) => s.activeTable);
   const shapeId = activeTable?.shapeId ?? null;
@@ -79,6 +314,12 @@ export function TableTab({ editor }: { editor: Editor }) {
   const rows = useValue(
     "table tab: row count",
     () => (shapeId ? editor.getShape<TableShape>(shapeId)?.props.rowHeights.length : undefined) ?? 0,
+    [editor, shapeId],
+  );
+
+  const styles = useValue(
+    "table tab: styles",
+    () => (shapeId ? editor.getShape<TableShape>(shapeId)?.props.styles : undefined),
     [editor, shapeId],
   );
 
@@ -96,7 +337,7 @@ export function TableTab({ editor }: { editor: Editor }) {
 
   return (
     <div className="flex items-stretch overflow-x-auto">
-      <Group label="Format" />
+      <FormatGroup editor={editor} shapeId={shapeId} style={styles?.[cellKey(sel.anchor.col, sel.anchor.row)] ?? {}} act={act} />
       <GroupDivider />
       <Group label="Cell type" />
       <GroupDivider />

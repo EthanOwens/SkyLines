@@ -1,6 +1,7 @@
 import type { KeyboardEvent as ReactKeyboardEvent, Ref, TouchEventHandler } from "react";
 import { cellKey, columnLabel } from "@/lib/tables/formula";
 import type { Pos } from "@/lib/tables/grid";
+import type { CellStyle } from "@/lib/tables/styles";
 import { TableCell } from "./TableCell";
 
 export const gutterStyle: React.CSSProperties = {
@@ -23,6 +24,7 @@ type TableGridProps = {
   rowHeights: number[];
   isEditing: boolean;
   displayCell: (key: string) => string;
+  styles: Record<string, CellStyle>;
   selected: Pos;
   inSelection: (pos: Pos) => boolean;
   editingCell: (Pos & { value: string }) | null;
@@ -41,6 +43,7 @@ export function TableGrid({
   rowHeights,
   isEditing,
   displayCell,
+  styles,
   selected,
   inSelection,
   editingCell,
@@ -84,6 +87,7 @@ export function TableGrid({
               col={c}
               row={r}
               display={displayCell(cellKey(c, r))}
+              cellStyle={styles[cellKey(c, r)]}
               isSelected={isEditing && selected.col === c && selected.row === r}
               inRange={isEditing && inSelection({ col: c, row: r })}
               editValue={editingCell?.col === c && editingCell.row === r ? editingCell.value : null}

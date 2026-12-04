@@ -1,6 +1,8 @@
 // Run with: node scripts/test-formula.mjs
 import assert from "node:assert/strict";
 import { createCellDisplay, rewriteFormulaRefs } from "../lib/tables/formula.ts";
+import { deleteLines, insertLines } from "../lib/tables/grid.ts";
+import { patchStyles } from "../lib/tables/styles.ts";
 
 function show(cells, key = "Z", cols = 5, rows = 6) {
   return createCellDisplay(cells, cols, rows)(key);
@@ -36,5 +38,12 @@ const shiftRow = (p) => ({ col: p.col, row: p.row + 1 });
 assert.equal(rewriteFormulaRefs("=A1+SUM(B1:B3)", shiftRow), "=A2+SUM(B2:B4)");
 assert.equal(rewriteFormulaRefs("=A1", () => null), "=#REF!");
 assert.equal(rewriteFormulaRefs("1+A1", shiftRow), "1+A1");
+
+const styled = patchStyles({}, [{ c0: 0, c1: 1, r0: 0, r1: 1 }], { bold: true });
+assert.deepEqual(Object.keys(styled).sort(), ["A1", "A2", "B1", "B2"]);
+assert.deepEqual(patchStyles(styled, [{ c0: 0, c1: 0, r0: 0, r1: 0 }], { bold: undefined }).A1, undefined);
+const grid = { colWidths: [100, 100], rowHeights: [28, 28], cells: {}, styles: styled };
+assert.deepEqual(Object.keys(insertLines(grid, "row", 0, 1).styles).sort(), ["A2", "A3", "B2", "B3"]);
+assert.deepEqual(Object.keys(deleteLines(grid, "row", 0, 0).styles).sort(), ["A1", "B1"]);
 
 console.log("formula tests passed");

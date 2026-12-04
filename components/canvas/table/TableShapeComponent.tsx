@@ -24,13 +24,18 @@ import {
   type Pos,
 } from "@/lib/tables/grid";
 import {
+  anchorStyle,
+  applyStyle,
   clearRanges,
   deleteAtSelection,
   insertAtSelection,
   insertLine as insertLineAction,
   pasteText,
   setCellValue,
+  toggleStyle,
 } from "@/lib/tables/actions";
+import { NOTE_COLOR_SLOTS, getNotePaletteSize, noteColorVar } from "@/lib/colors/noteColors";
+import type { CellColor, CellStyle } from "@/lib/tables/styles";
 import { suppressReenterEditAfterEndingSession } from "../RichTextTool";
 import type { TableShape } from "../TableShape";
 import { AddLineButtons } from "./AddLineButtons";
@@ -38,6 +43,15 @@ import { TableContextMenu, type TableMenuItem } from "./TableContextMenu";
 import { TableGrid, gutterStyle } from "./TableGrid";
 import { startDragSelect, startMove, startResize, type MoveDrop } from "./gridDrag";
 import { useTableSelection } from "./useTableSelection";
+
+function styleShortcut(e: ReactKeyboardEvent) {
+  if (!(e.ctrlKey || e.metaKey) || e.altKey) return null;
+  const key = e.key.toLowerCase();
+  if (!e.shiftKey && key === "b") return "bold";
+  if (!e.shiftKey && key === "i") return "italic";
+  if (e.shiftKey && key === "x") return "strike";
+  return null;
+}
 
 export function TableShapeComponent({ shape }: { shape: TableShape }) {
   const editor = useTldrawEditor();
@@ -51,7 +65,7 @@ export function TableShapeComponent({ shape }: { shape: TableShape }) {
   // Set while Escape or a commit key is closing the input, so its blur doesn't commit again.
   const closingInputRef = useRef(false);
 
-  const { colWidths, rowHeights, cells } = shape.props;
+  const { colWidths, rowHeights, cells, styles } = shape.props;
   const cols = colWidths.length;
   const rows = rowHeights.length;
   const displayCell = getCellDisplay(cells, cols, rows);
@@ -299,6 +313,12 @@ export function TableShapeComponent({ shape }: { shape: TableShape }) {
       e.preventDefault();
       return;
     }
+    const shortcut = styleShortcut(e);
+    if (shortcut) {
+      toggleStyle(editor, shape.id, shortcut);
+      e.preventDefault();
+      return;
+    }
     if (e.ctrlKey || e.metaKey || e.key === "Escape") return;
     const moves: Record<string, Pos> = {
       ArrowUp: { col: 0, row: -1 },
@@ -411,11 +431,50 @@ export function TableShapeComponent({ shape }: { shape: TableShape }) {
     },
     { label: "Clear", run: () => clearRanges(editor, shape.id, allRanges) },
   ];
+  const anchor = anchorStyle(editor, shape.id);
+  const colorItems = (field: "fill" | "color"): TableMenuItem[] => [
+    { label: "None", checked: !anchor[field], run: () => applyStyle(editor, shape.id, { [field]: undefined }) },
+    ...NOTE_COLOR_SLOTS.slice(0, getNotePaletteSize()).map((slot, i) => ({
+      label: `Color ${i + 1}`,
+      swatch: noteColorVar(slot),
+      checked: anchor[field] === slot,
+      run: () => applyStyle(editor, shape.id, { [field]: slot satisfies CellColor }),
+    })),
+  ];
+  const alignItem = (label: string, field: "hAlign" | "vAlign", value: NonNullable<CellStyle[typeof field]>) => ({
+    label,
+    checked: anchor[field] === value,
+    run: () => applyStyle(editor, shape.id, { [field]: anchor[field] === value ? undefined : value }),
+  });
+  const formatMenu: TableMenuItem = {
+    label: "Format",
+    children: [
+      { label: "Bold", checked: !!anchor.bold, run: () => toggleStyle(editor, shape.id, "bold") },
+      { label: "Italic", checked: !!anchor.italic, run: () => toggleStyle(editor, shape.id, "italic") },
+      { label: "Strikethrough", checked: !!anchor.strike, run: () => toggleStyle(editor, shape.id, "strike") },
+      { label: "Fill", children: colorItems("fill") },
+      { label: "Text color", children: colorItems("color") },
+      {
+        label: "Align",
+        children: [
+          alignItem("Left", "hAlign", "left"),
+          alignItem("Center", "hAlign", "center"),
+          alignItem("Right", "hAlign", "right"),
+          { separator: true },
+          alignItem("Top", "vAlign", "top"),
+          alignItem("Middle", "vAlign", "middle"),
+          alignItem("Bottom", "vAlign", "bottom"),
+        ],
+      },
+    ],
+  };
   const menuItems: TableMenuItem[] =
     headerKind && headerKind !== "all"
       ? lineMenu
       : [
           ...lineMenu,
+          { separator: true },
+          formatMenu,
           { separator: true },
           { label: "Cut", run: () => void copyFromMenu(true) },
           { label: "Copy", run: () => void copyFromMenu(false) },
@@ -431,7 +490,8 @@ export function TableShapeComponent({ shape }: { shape: TableShape }) {
         onKeyDown={(e) => {
           onGridKeyDown(e);
           const isSelectAll = (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "a";
-          const passesToTldraw = !editingCell && !isSelectAll && (e.ctrlKey || e.metaKey || e.key === "Escape");
+          const passesToTldraw =
+            !editingCell && !isSelectAll && !styleShortcut(e) && (e.ctrlKey || e.metaKey || e.key === "Escape");
           if (isEditing && !passesToTldraw) e.stopPropagation();
         }}
         onKeyUp={isEditing ? (e) => e.stopPropagation() : undefined}
@@ -490,6 +550,7 @@ export function TableShapeComponent({ shape }: { shape: TableShape }) {
           rowHeights={rowHeights}
           isEditing={isEditing}
           displayCell={displayCell}
+          styles={styles}
           selected={selected}
           inSelection={inSelection}
           editingCell={editingCell}

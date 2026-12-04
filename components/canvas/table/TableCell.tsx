@@ -1,10 +1,15 @@
 import { memo, type KeyboardEvent as ReactKeyboardEvent, type Ref } from "react";
 import { cellKey } from "@/lib/tables/formula";
+import { cssColor, type CellStyle } from "@/lib/tables/styles";
+
+const H_ALIGN = { left: "flex-start", center: "center", right: "flex-end" } as const;
+const V_ALIGN = { top: "flex-start", middle: "center", bottom: "flex-end" } as const;
 
 type TableCellProps = {
   col: number;
   row: number;
   display: string;
+  cellStyle: CellStyle | undefined;
   isSelected: boolean;
   inRange: boolean;
   // Non-null only for the cell whose input is open.
@@ -21,6 +26,7 @@ export const TableCell = memo(function TableCell({
   col,
   row,
   display,
+  cellStyle,
   isSelected,
   inRange,
   editValue,
@@ -30,6 +36,9 @@ export const TableCell = memo(function TableCell({
   onEditKeyDown,
   onEditBlur,
 }: TableCellProps) {
+  const fill = cellStyle?.fill ? cssColor(cellStyle.fill) : undefined;
+  const hAlign = cellStyle?.hAlign ?? "left";
+  const rangeTint = "color-mix(in srgb, var(--ring) 18%, transparent)";
   return (
     <div
       data-cell={cellKey(col, row)}
@@ -43,10 +52,17 @@ export const TableCell = memo(function TableCell({
         boxSizing: "border-box",
         padding: "0 6px",
         display: "flex",
-        alignItems: "center",
+        alignItems: V_ALIGN[cellStyle?.vAlign ?? "middle"],
+        justifyContent: H_ALIGN[hAlign],
+        fontWeight: cellStyle?.bold ? 700 : undefined,
+        fontStyle: cellStyle?.italic ? "italic" : undefined,
+        textDecoration: cellStyle?.strike ? "line-through" : undefined,
+        color: cellStyle?.color ? cssColor(cellStyle.color) : undefined,
+        fontSize: cellStyle?.fontSize,
         whiteSpace: "nowrap",
         overflow: "hidden",
-        background: inRange && !isSelected ? "color-mix(in srgb, var(--ring) 18%, transparent)" : undefined,
+        backgroundColor: fill,
+        backgroundImage: inRange && !isSelected ? `linear-gradient(${rangeTint}, ${rangeTint})` : undefined,
         outline: isSelected ? "2px solid var(--ring)" : undefined,
         outlineOffset: -2,
       }}
@@ -66,8 +82,9 @@ export const TableCell = memo(function TableCell({
             padding: "0 6px",
             border: "none",
             outline: "none",
-            background: "var(--background)",
+            background: fill ?? "var(--background)",
             color: "inherit",
+            textAlign: hAlign,
             font: "inherit",
           }}
         />

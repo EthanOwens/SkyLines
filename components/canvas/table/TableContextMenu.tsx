@@ -1,7 +1,17 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 
-export type TableMenuItem = { separator: true } | { label: string; run?: () => void; disabled?: boolean; children?: TableMenuItem[] };
+export type TableMenuItem =
+  | { separator: true }
+  | {
+      label: string;
+      run?: () => void;
+      disabled?: boolean;
+      children?: TableMenuItem[];
+      // CSS color shown as a chip before the label.
+      swatch?: string;
+      checked?: boolean;
+    };
 
 type TableContextMenuProps = {
   position: { x: number; y: number };
@@ -121,7 +131,21 @@ function MenuItems({ items, onRun }: { items: TableMenuItem[]; onRun: (run: () =
             className="hover:bg-accent"
             style={buttonStyle}
           >
-            {label}
+            {item.swatch && (
+              <span
+                aria-hidden="true"
+                style={{
+                  width: 12,
+                  height: 12,
+                  marginRight: 6,
+                  borderRadius: 2,
+                  border: "1px solid var(--border)",
+                  background: item.swatch,
+                }}
+              />
+            )}
+            <span style={{ flex: 1 }}>{label}</span>
+            {item.checked && <span aria-hidden="true">✓</span>}
           </button>
         );
       })}

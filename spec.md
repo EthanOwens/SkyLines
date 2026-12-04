@@ -191,7 +191,7 @@ Test steps:
 
 ### T7 Cell styling: text, alignment and fill
 
-Status: todo
+Status: done
 Depends on: T6
 Tester: yes, stored styles and computed styles are observable
 
@@ -623,3 +623,4 @@ Test steps:
 - [x] T4 Rename and safely delete themes
 - [x] T5 Table code split and selection in the store
 - [x] T6 Table ribbon tab and nested right-click menus
+- [x] T7 Cell styling: text, alignment and fill

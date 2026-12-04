@@ -19,6 +19,7 @@ import {
   type Pos,
   type Range,
 } from "./grid.ts";
+import { patchStyles, type CellStyle, type StylePatch } from "./styles.ts";
 
 export function applyGrid(editor: Editor, shapeId: TLShapeId, next: GridWithSize, label: string) {
   editor.markHistoryStoppingPoint(label);
@@ -170,6 +171,30 @@ export function deleteAtSelection(editor: Editor, shapeId: TLShapeId, axis: Axis
 export function clearSelection(editor: Editor, shapeId: TLShapeId) {
   const sel = selectionFor(editor, shapeId);
   if (sel) clearRanges(editor, shapeId, sel.ranges);
+}
+
+// Applies the patch to every selected cell as one undo step.
+export function applyStyle(editor: Editor, shapeId: TLShapeId, patch: StylePatch) {
+  const sel = selectionFor(editor, shapeId);
+  const latest = editor.getShape<TableShape>(shapeId);
+  if (!sel || !latest) return;
+  editor.markHistoryStoppingPoint("style table cells");
+  editor.updateShape<TableShape>({
+    id: shapeId,
+    type: "table",
+    props: { styles: patchStyles(latest.props.styles, sel.ranges, patch) },
+  });
+}
+
+// The anchor cell's style, which the ribbon buttons reflect.
+export function anchorStyle(editor: Editor, shapeId: TLShapeId): CellStyle {
+  const sel = selectionFor(editor, shapeId);
+  const latest = editor.getShape<TableShape>(shapeId);
+  return (sel && latest?.props.styles[cellKey(sel.anchor.col, sel.anchor.row)]) || {};
+}
+
+export function toggleStyle(editor: Editor, shapeId: TLShapeId, field: "bold" | "italic" | "strike") {
+  applyStyle(editor, shapeId, { [field]: anchorStyle(editor, shapeId)[field] ? undefined : true });
 }
 
 export function tableGridElement(shapeId: TLShapeId) {

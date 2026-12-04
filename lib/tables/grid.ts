@@ -2,6 +2,7 @@
 // .ts extension, no "@/" aliases, erasable TypeScript only.
 
 import { cellKey, createCellDisplay, parseCellKey, rewriteFormulaRefs } from "./formula.ts";
+import type { CellStyle } from "./styles.ts";
 
 export const TABLE_GUTTER_WIDTH = 36;
 export const TABLE_HEADER_HEIGHT = 24;
@@ -21,6 +22,7 @@ export type Grid = {
   colWidths: number[];
   rowHeights: number[];
   cells: Record<string, string>;
+  styles: Record<string, CellStyle>;
 };
 export type GridWithSize = Grid & { w: number; h: number };
 
@@ -43,29 +45,36 @@ export function withSize(grid: Grid): GridWithSize {
   };
 }
 
-function remapCells(cells: Record<string, string>, map: (pos: Pos) => Pos | null) {
-  const next: Record<string, string> = {};
-  for (const [key, value] of Object.entries(cells)) {
+function remapCells(grid: Grid, map: (pos: Pos) => Pos | null) {
+  const cells: Record<string, string> = {};
+  for (const [key, value] of Object.entries(grid.cells)) {
     const pos = parseCellKey(key);
     const moved = pos && map(pos);
-    if (moved) next[cellKey(moved.col, moved.row)] = rewriteFormulaRefs(value, map);
+    if (moved) cells[cellKey(moved.col, moved.row)] = rewriteFormulaRefs(value, map);
   }
-  return next;
+  // Styles move with their cells; an unchanged entry keeps its identity for memoized cells.
+  const styles: Record<string, CellStyle> = {};
+  for (const [key, value] of Object.entries(grid.styles)) {
+    const pos = parseCellKey(key);
+    const moved = pos && map(pos);
+    if (moved) styles[cellKey(moved.col, moved.row)] = value;
+  }
+  return { cells, styles };
 }
 
 export function insertLines(grid: Grid, axis: Axis, at: number, count: number): GridWithSize {
   const sizes = axis === "col" ? grid.colWidths : grid.rowHeights;
   const fill = Array<number>(count).fill(axis === "col" ? DEFAULT_COL_WIDTH : DEFAULT_ROW_HEIGHT);
   const nextSizes = [...sizes.slice(0, at), ...fill, ...sizes.slice(at)];
-  const cells = remapCells(grid.cells, (p) => {
+  const { cells, styles } = remapCells(grid, (p) => {
     const i = axis === "col" ? p.col : p.row;
     if (i < at) return p;
     return axis === "col" ? { col: p.col + count, row: p.row } : { col: p.col, row: p.row + count };
   });
   return withSize(
     axis === "col"
-      ? { colWidths: nextSizes, rowHeights: grid.rowHeights, cells }
-      : { colWidths: grid.colWidths, rowHeights: nextSizes, cells },
+      ? { colWidths: nextSizes, rowHeights: grid.rowHeights, cells, styles }
+      : { colWidths: grid.colWidths, rowHeights: nextSizes, cells, styles },
   );
 }
 
@@ -75,7 +84,7 @@ export function deleteLines(grid: Grid, axis: Axis, start: number, end: number):
   const count = end - start + 1;
   if (count >= sizes.length) return null;
   const nextSizes = [...sizes.slice(0, start), ...sizes.slice(end + 1)];
-  const cells = remapCells(grid.cells, (p) => {
+  const { cells, styles } = remapCells(grid, (p) => {
     const i = axis === "col" ? p.col : p.row;
     if (i < start) return p;
     if (i <= end) return null;
@@ -83,8 +92,8 @@ export function deleteLines(grid: Grid, axis: Axis, start: number, end: number):
   });
   return withSize(
     axis === "col"
-      ? { colWidths: nextSizes, rowHeights: grid.rowHeights, cells }
-      : { colWidths: grid.colWidths, rowHeights: nextSizes, cells },
+      ? { colWidths: nextSizes, rowHeights: grid.rowHeights, cells, styles }
+      : { colWidths: grid.colWidths, rowHeights: nextSizes, cells, styles },
   );
 }
 
@@ -98,14 +107,14 @@ export function moveLines(grid: Grid, axis: Axis, start: number, end: number, to
   const newIndex: number[] = [];
   order.forEach((old, i) => (newIndex[old] = i));
   const nextSizes = order.map((i) => sizes[i]);
-  const cells = remapCells(grid.cells, (p) => {
+  const { cells, styles } = remapCells(grid, (p) => {
     if (axis === "col") return { col: newIndex[p.col] ?? p.col, row: p.row };
     return { col: p.col, row: newIndex[p.row] ?? p.row };
   });
   return withSize(
     axis === "col"
-      ? { colWidths: nextSizes, rowHeights: grid.rowHeights, cells }
-      : { colWidths: grid.colWidths, rowHeights: nextSizes, cells },
+      ? { colWidths: nextSizes, rowHeights: grid.rowHeights, cells, styles }
+      : { colWidths: grid.colWidths, rowHeights: nextSizes, cells, styles },
   );
 }
 
