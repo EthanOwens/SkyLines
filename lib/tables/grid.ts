@@ -1,7 +1,7 @@
 // Pure table grid helpers. Imported by bare Node in scripts/, so: relative imports with a
 // .ts extension, no "@/" aliases, erasable TypeScript only.
 
-import { cellKey, createCellDisplay, parseCellKey, rewriteFormulaRefs } from "./formula.ts";
+import { cellKey, createCellDisplay, parseCellKey, rewriteFormulaRefs, usesVolatileFunctions } from "./formula.ts";
 import { deleteMerges, insertMerges, mergeAt, moveMerges, type Merge } from "./merges.ts";
 import type { CellStyle } from "./styles.ts";
 
@@ -186,13 +186,17 @@ export function parseTsv(text: string): string[][] {
   return rows;
 }
 
-const displayCache = new WeakMap<object, { cols: number; rows: number; display: (key: string) => string }>();
+const displayCache = new WeakMap<
+  object,
+  { cols: number; rows: number; volatile: boolean; display: (key: string) => string }
+>();
 
-// Shape updates replace `cells`, so the identity is a safe cache key.
+// Shape updates replace `cells`, so the identity is a safe cache key. Tables using TODAY or NOW
+// are rebuilt on every call so their results never go stale.
 export function getCellDisplay(cells: Record<string, string>, cols: number, rows: number) {
   const hit = displayCache.get(cells);
-  if (hit && hit.cols === cols && hit.rows === rows) return hit.display;
+  if (hit && !hit.volatile && hit.cols === cols && hit.rows === rows) return hit.display;
   const display = createCellDisplay(cells, cols, rows);
-  displayCache.set(cells, { cols, rows, display });
+  displayCache.set(cells, { cols, rows, volatile: hit?.volatile ?? usesVolatileFunctions(cells), display });
   return display;
 }

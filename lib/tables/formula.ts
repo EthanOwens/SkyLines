@@ -26,7 +26,7 @@ export function parseCellKey(key: string): CellPos | null {
   return { col: col - 1, row: Number(m[2]) - 1 };
 }
 
-type ErrorCode = "#ERROR!" | "#REF!" | "#DIV/0!" | "#CYCLE!" | "#VALUE!" | "#NAME?";
+type ErrorCode = "#ERROR!" | "#REF!" | "#DIV/0!" | "#CYCLE!" | "#VALUE!" | "#NAME?" | "#N/A";
 
 // Thrown only while tokenizing and parsing; evaluation reports errors as values.
 class FormulaError extends Error {
@@ -301,6 +301,7 @@ function displayValue(v: Value): string {
 type FormulaContext = {
   value: (node: Node) => Value;
   range: (node: Node & { t: "range" }) => Value[] | FormulaErr;
+  now: (withTime: boolean) => number;
 };
 type FormulaFunction = (args: Node[], ctx: FormulaContext) => Value;
 
@@ -364,6 +365,134 @@ function numeric(fn: (values: number[]) => Value): FormulaFunction {
   };
 }
 
+function asRange(node: Node): (Node & { t: "range" }) | null {
+  if (node.t === "range") return node;
+  return node.t === "ref" ? { t: "range", a: node, b: node } : null;
+}
+
+const rangeSize = (r: Node & { t: "range" }) => ({
+  w: Math.abs(r.b.col - r.a.col) + 1,
+  h: Math.abs(r.b.row - r.a.row) + 1,
+});
+
+// Splits a criteria argument such as ">5" or "<>x" into an operator and operand.
+function parseCriteria(criteria: Exclude<Value, FormulaErr>) {
+  if (typeof criteria !== "string") return { op: "=", operand: criteria === null ? "" : toText(criteria) };
+  const m = /^(<>|<=|>=|=|<|>)?([\s\S]*)$/.exec(criteria)!;
+  return { op: m[1] ?? "=", operand: m[2] };
+}
+
+function wildcardRegex(pattern: string): RegExp {
+  const body = pattern
+    .split(/(~[*?~]|[*?])/)
+    .map((part) => {
+      if (part === "*") return "[\\s\\S]*";
+      if (part === "?") return "[\\s\\S]";
+      return (/^~[*?~]$/.test(part) ? part[1] : part).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    })
+    .join("");
+  return new RegExp(`^${body}$`, "i");
+}
+
+function criteriaMatcher(criteria: Exclude<Value, FormulaErr>): (v: Value) => boolean {
+  const { op, operand } = parseCriteria(criteria);
+  const n = numericText(operand);
+  const test = (c: number) =>
+    op === "=" ? c === 0 : op === "<>" ? c !== 0 : op === "<" ? c < 0 : op === ">" ? c > 0 : op === "<=" ? c <= 0 : c >= 0;
+  if (n !== null) {
+    return (v) => {
+      if (isErr(v)) return false;
+      if (typeof v === "number") return test(v < n ? -1 : v > n ? 1 : 0);
+      return op === "<>";
+    };
+  }
+  if (op === "=" || op === "<>") {
+    const re = wildcardRegex(operand);
+    return (v) => !isErr(v) && re.test(v === null ? "" : toText(v)) === (op === "=");
+  }
+  const target = operand.toLowerCase();
+  return (v) => {
+    if (isErr(v) || typeof v !== "string") return false;
+    const s = v.toLowerCase();
+    return test(s < target ? -1 : s > target ? 1 : 0);
+  };
+}
+
+// Returns the values of the sum range lined up with the criteria range, plus the matches.
+function conditional(args: Node[], ctx: FormulaContext): { matched: Value[] } | FormulaErr {
+  if (args.length < 2 || args.length > 3) return err("#ERROR!");
+  const criteriaRange = asRange(args[0]);
+  if (!criteriaRange) return err("#VALUE!");
+  const criteria = ctx.value(args[1]);
+  if (isErr(criteria)) return criteria;
+  const cells = ctx.range(criteriaRange);
+  if (isErr(cells)) return cells;
+  let values = cells;
+  if (args.length === 3) {
+    const sumRange = asRange(args[2]);
+    if (!sumRange) return err("#VALUE!");
+    const { w, h } = rangeSize(criteriaRange);
+    const col = Math.min(sumRange.a.col, sumRange.b.col);
+    const row = Math.min(sumRange.a.row, sumRange.b.row);
+    const aligned = ctx.range({
+      t: "range",
+      a: { col, row },
+      b: { col: col + w - 1, row: row + h - 1 },
+    });
+    if (isErr(aligned)) return aligned;
+    values = aligned;
+  }
+  const match = criteriaMatcher(criteria);
+  return { matched: values.filter((_, i) => match(cells[i])) };
+}
+
+function lookupIndex(key: Value, keys: Value[], approximate: boolean): number {
+  const rank = (v: Value) => (typeof v === "number" ? 0 : typeof v === "string" ? 1 : 2);
+  let found = -1;
+  for (let i = 0; i < keys.length; i++) {
+    const k = keys[i];
+    if (isErr(k) || k === null || isErr(key) || key === null) continue;
+    const c = compare(k, key);
+    if (c === 0) return i;
+    if (!approximate || rank(k) !== rank(key)) continue;
+    if (c < 0) found = i;
+    else break;
+  }
+  return approximate ? found : -1;
+}
+
+function round(n: number, digits: number): number {
+  const factor = 10 ** digits;
+  const shifted = Math.abs(n) * factor;
+  if (!Number.isFinite(shifted)) return n;
+  // The exponent string shift avoids binary error such as 2.345 * 100 = 234.49999.
+  const text = String(Math.abs(n));
+  const exact = text.includes("e") ? shifted : Number(`${text}e${digits}`);
+  return Math.sign(n) * (Math.round(exact) / factor);
+}
+
+function oneText(fn: (s: string) => Value): FormulaFunction {
+  return (args, ctx) => {
+    if (args.length !== 1) return err("#ERROR!");
+    const v = ctx.value(args[0]);
+    return isErr(v) ? v : fn(toText(v));
+  };
+}
+
+// Serial of the local calendar date; the fraction is the local time of day.
+function localSerial(now: Date, withTime: boolean): number {
+  const day = (Date.UTC(now.getFullYear(), now.getMonth(), now.getDate()) - EXCEL_EPOCH_MS) / 86_400_000;
+  if (!withTime) return day;
+  return day + (now.getHours() * 3600 + now.getMinutes() * 60 + now.getSeconds()) / 86_400;
+}
+
+const VOLATILE = /\b(?:TODAY|NOW)\s*\(/i;
+
+// True when a formula in the table must be recomputed as time passes.
+export function usesVolatileFunctions(cells: CellMap): boolean {
+  return Object.values(cells).some((text) => text.startsWith("=") && VOLATILE.test(text));
+}
+
 const total = (values: number[]) => values.reduce((a, b) => a + b, 0);
 
 const FUNCTIONS = new Map<string, FormulaFunction>([
@@ -410,6 +539,86 @@ const FUNCTIONS = new Map<string, FormulaFunction>([
       return isErr(values) ? values : values.some(Boolean);
     },
   ],
+  ["ABS", (args, ctx) => {
+    if (args.length !== 1) return err("#ERROR!");
+    const n = toNum(ctx.value(args[0]));
+    return isErr(n) ? n : Math.abs(n);
+  }],
+  ["ROUND", (args, ctx) => {
+    if (args.length < 1 || args.length > 2) return err("#ERROR!");
+    const n = toNum(ctx.value(args[0]));
+    if (isErr(n)) return n;
+    const d = args.length === 2 ? toNum(ctx.value(args[1])) : 0;
+    return isErr(d) ? d : round(n, Math.trunc(d));
+  }],
+  ["SUMIF", (args, ctx) => {
+    const r = conditional(args, ctx);
+    return isErr(r) ? r : total(r.matched.filter((v): v is number => typeof v === "number"));
+  }],
+  ["COUNTIF", (args, ctx) => {
+    if (args.length !== 2) return err("#ERROR!");
+    const r = conditional(args, ctx);
+    return isErr(r) ? r : r.matched.length;
+  }],
+  ["AVERAGEIF", (args, ctx) => {
+    const r = conditional(args, ctx);
+    if (isErr(r)) return r;
+    const nums = r.matched.filter((v): v is number => typeof v === "number");
+    return nums.length ? total(nums) / nums.length : err("#DIV/0!");
+  }],
+  ["VLOOKUP", (args, ctx) => {
+    if (args.length < 3 || args.length > 4) return err("#ERROR!");
+    const table = asRange(args[1]);
+    if (!table) return err("#VALUE!");
+    const key = ctx.value(args[0]);
+    if (isErr(key)) return key;
+    const index = toNum(ctx.value(args[2]));
+    if (isErr(index)) return index;
+    const approx = args.length === 4 ? toBool(ctx.value(args[3])) : true;
+    if (isErr(approx)) return approx;
+    const cells = ctx.range(table);
+    if (isErr(cells)) return cells;
+    const { w } = rangeSize(table);
+    const colIndex = Math.trunc(index);
+    if (colIndex < 1) return err("#VALUE!");
+    if (colIndex > w) return err("#REF!");
+    const keys = cells.filter((_, i) => i % w === 0);
+    const hit = lookupIndex(key, keys, approx);
+    return hit < 0 ? err("#N/A") : cells[hit * w + colIndex - 1];
+  }],
+  ["XLOOKUP", (args, ctx) => {
+    if (args.length < 3 || args.length > 4) return err("#ERROR!");
+    const from = asRange(args[1]);
+    const to = asRange(args[2]);
+    if (!from || !to) return err("#VALUE!");
+    const key = ctx.value(args[0]);
+    if (isErr(key)) return key;
+    const keys = ctx.range(from);
+    if (isErr(keys)) return keys;
+    const results = ctx.range(to);
+    if (isErr(results)) return results;
+    if (keys.length !== results.length) return err("#VALUE!");
+    const hit = lookupIndex(key, keys, false);
+    if (hit >= 0) return results[hit];
+    return args.length === 4 ? ctx.value(args[3]) : err("#N/A");
+  }],
+  ["CONCAT", (args, ctx) => {
+    let out = "";
+    for (const arg of args) {
+      const values = arg.t === "range" ? ctx.range(arg) : [ctx.value(arg)];
+      if (isErr(values)) return values;
+      for (const v of values) {
+        if (isErr(v)) return v;
+        out += toText(v);
+      }
+    }
+    return out;
+  }],
+  ["LEN", oneText((s) => s.length)],
+  ["UPPER", oneText((s) => s.toUpperCase())],
+  ["LOWER", oneText((s) => s.toLowerCase())],
+  ["TODAY", (args, ctx) => (args.length ? err("#ERROR!") : ctx.now(false))],
+  ["NOW", (args, ctx) => (args.length ? err("#ERROR!") : ctx.now(true))],
   [
     "NOT",
     (args, ctx) => {
@@ -469,7 +678,9 @@ export function createCellDisplay(cells: CellMap, cols: number, rows: number) {
     return out;
   }
 
-  const ctx: FormulaContext = { value: evaluate, range };
+  // One clock reading per build keeps TODAY and NOW consistent within a render.
+  const builtAt = new Date();
+  const ctx: FormulaContext = { value: evaluate, range, now: (withTime) => localSerial(builtAt, withTime) };
 
   function evaluate(node: Node): Value {
     switch (node.t) {

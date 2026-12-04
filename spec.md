@@ -307,7 +307,7 @@ Test steps:
 
 ### T12 More formula functions
 
-Status: todo
+Status: done
 Depends on: T11
 Tester: yes, computed cell text is observable
 
@@ -628,3 +628,4 @@ Test steps:
 - [x] T9 Merge cells
 - [x] T10 Table styles
 - [x] T11 Formula engine: types, comparisons and logic
+- [x] T12 More formula functions

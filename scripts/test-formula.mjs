@@ -1,7 +1,7 @@
 // Run with: node scripts/test-formula.mjs
 import assert from "node:assert/strict";
-import { createCellDisplay, rewriteFormulaRefs } from "../lib/tables/formula.ts";
-import { deleteLines, insertLines, moveLines, toTsv } from "../lib/tables/grid.ts";
+import { createCellDisplay, rewriteFormulaRefs, usesVolatileFunctions } from "../lib/tables/formula.ts";
+import { deleteLines, getCellDisplay, insertLines, moveLines, toTsv } from "../lib/tables/grid.ts";
 import { decimalsPatch, formatCellValue } from "../lib/tables/format.ts";
 import { applyBorders, patchStyles, presetColors, presetFor, tableStyleFor } from "../lib/tables/styles.ts";
 import {
@@ -45,6 +45,64 @@ assert.equal(f("=(1"), "#ERROR!");
 assert.equal(f("=#REF!+1"), "#REF!");
 assert.equal(f("hello"), "hello");
 assert.equal(show({ A1: "=B1+1", B1: "=SUM(C1:C2)", C1: "2", C2: "3" }, "A1"), "6");
+
+// More functions.
+const nums = { A1: "1", A2: "2", A3: "3", A4: "4", A5: "5" };
+const lookup = { D1: "a", E1: "x", D2: "b", E2: "y", D3: "c", E3: "z" };
+const big = (formula, extra) => show({ ...extra, G1: formula }, "G1", 8, 8);
+assert.equal(big('=SUMIF(A1:A5,">2")', nums), "12");
+assert.equal(big('=COUNTIF(A1:A5,"<>3")', nums), "4");
+assert.equal(big('=AVERAGEIF(A1:A5,">=4")', nums), "4.5");
+assert.equal(big("=COUNTIF(A1:A5,2)", nums), "1");
+assert.equal(big('=COUNTIF(A1:A5,"=2")', nums), "1");
+assert.equal(big('=AVERAGEIF(A1:A5,">9")', nums), "#DIV/0!");
+const names = { B1: "apple", B2: "Apricot", B3: "banana", B4: "a?c", C1: "1", C2: "2", C3: "4", C4: "8" };
+assert.equal(big('=COUNTIF(B1:B4,"ap*")', names), "2");
+assert.equal(big('=COUNTIF(B1:B4,"APPLE")', names), "1");
+assert.equal(big('=COUNTIF(B1:B4,"b?nana")', names), "1");
+assert.equal(big('=COUNTIF(B1:B4,"a~?c")', names), "1");
+assert.equal(big('=COUNTIF(B1:B4,"<>apple")', names), "3");
+assert.equal(big('=SUMIF(B1:B4,"ap*",C1:C4)', names), "3");
+assert.equal(big('=SUMIF(B1:B2,"ap*",C3:C4)', names), "12");
+assert.equal(big('=SUMIF(A1:A5,">2",A1:A5)', nums), "12");
+assert.equal(big("=ROUND(2.345,2)"), "2.35");
+assert.equal(big("=ROUND(-2.5)"), "-3");
+assert.equal(big("=ROUND(1234,-2)"), "1200");
+assert.equal(big("=ABS(-3)"), "3");
+assert.equal(big("=abs(-3)"), "3");
+assert.equal(big('=ABS("x")'), "#VALUE!");
+assert.equal(big('=VLOOKUP("b",D1:E3,2,FALSE)', lookup), "y");
+assert.equal(big('=VLOOKUP("B",D1:E3,2,0)', lookup), "y");
+assert.equal(big('=VLOOKUP("q",D1:E3,2,FALSE)', lookup), "#N/A");
+assert.equal(big('=VLOOKUP("b",D1:E3,3,FALSE)', lookup), "#REF!");
+assert.equal(big("=VLOOKUP(2.5,A1:B5,2)", { ...nums, B1: "a", B2: "b", B3: "c" }), "b");
+assert.equal(big("=VLOOKUP(0,A1:B5,2)", { ...nums, B1: "a" }), "#N/A");
+assert.equal(big("=VLOOKUP(9,A1:B5,2)", { ...nums, B5: "last" }), "last");
+assert.equal(big('=XLOOKUP("b",D1:D3,E1:E3)', lookup), "y");
+assert.equal(big('=XLOOKUP("q",D1:D3,E1:E3)', lookup), "#N/A");
+assert.equal(big('=XLOOKUP("q",D1:D3,E1:E3,"none")', lookup), "none");
+assert.equal(big('=XLOOKUP("b",D1:D3,E1:E2)', lookup), "#VALUE!");
+assert.equal(big("=CONCAT(A1:A3)", nums), "123");
+assert.equal(big('=CONCAT("a",A1:A2,TRUE)', nums), "a12TRUE");
+assert.equal(big('=LEN("abc")'), "3");
+assert.equal(big("=LEN(A1:A2)", nums), "#VALUE!");
+assert.equal(big('=UPPER("a")'), "A");
+assert.equal(big('=lower("ABC")'), "abc");
+
+const localDay = new Date();
+const iso = `${localDay.getFullYear()}-${String(localDay.getMonth() + 1).padStart(2, "0")}-${String(localDay.getDate()).padStart(2, "0")}`;
+assert.equal(formatCellValue(big("=TODAY()"), { numFmt: "date-iso" }), iso);
+assert.equal(formatCellValue(big("=NOW()"), { numFmt: "date-iso" }), iso);
+assert.equal(big("=NOW()-TODAY()") < 1, true);
+assert.equal(big("=TODAY()-TODAY()"), "0");
+assert.equal(big("=TODAY(1)"), "#ERROR!");
+assert.equal(usesVolatileFunctions({ A1: "=1+today()" }), true);
+assert.equal(usesVolatileFunctions({ A1: "=SUM(B1:B2)", B1: "NOW()" }), false);
+// getCellDisplay must not freeze TODAY results.
+const volatileCells = { A1: "=TODAY()" };
+assert.notEqual(getCellDisplay(volatileCells, 2, 2), getCellDisplay(volatileCells, 2, 2));
+const stableCells = { A1: "=1+1" };
+assert.equal(getCellDisplay(stableCells, 2, 2), getCellDisplay(stableCells, 2, 2));
 
 const shiftRow = (p) => ({ col: p.col, row: p.row + 1 });
 assert.equal(rewriteFormulaRefs("=A1+SUM(B1:B3)", shiftRow), "=A2+SUM(B2:B4)");

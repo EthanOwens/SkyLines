@@ -11,7 +11,7 @@ import {
 } from "react";
 import { HTMLContainer, stopEventPropagation, useEditor as useTldrawEditor, useIsEditing } from "@tldraw/tldraw";
 import { useAppStore } from "@/stores/appStore";
-import { cellKey } from "@/lib/tables/formula";
+import { cellKey, usesVolatileFunctions } from "@/lib/tables/formula";
 import { NUMBER_FORMATS } from "@/lib/tables/format";
 import {
   MAX_COLUMNS,
@@ -78,6 +78,14 @@ export function TableShapeComponent({ shape }: { shape: TableShape }) {
   const { colWidths, rowHeights, cells, styles } = shape.props;
   const cols = colWidths.length;
   const rows = rowHeights.length;
+  const volatile = useMemo(() => usesVolatileFunctions(cells), [cells]);
+  const [, setClock] = useState(0);
+  // TODAY and NOW results need a re-render to refresh; only tick while the table uses them.
+  useEffect(() => {
+    if (!volatile) return;
+    const id = setInterval(() => setClock((n) => n + 1), 30_000);
+    return () => clearInterval(id);
+  }, [volatile]);
   const displayCell = getCellDisplay(cells, cols, rows);
   const merges = shape.props.settings.merges ?? NO_MERGES;
 
