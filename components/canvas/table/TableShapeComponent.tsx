@@ -12,6 +12,7 @@ import {
 import { HTMLContainer, stopEventPropagation, useEditor as useTldrawEditor, useIsEditing } from "@tldraw/tldraw";
 import { useAppStore } from "@/stores/appStore";
 import { cellKey } from "@/lib/tables/formula";
+import { NUMBER_FORMATS } from "@/lib/tables/format";
 import {
   MAX_COLUMNS,
   MAX_ROWS,
@@ -31,8 +32,12 @@ import {
   insertAtSelection,
   insertLine as insertLineAction,
   pasteText,
+  setBorders,
   setCellValue,
+  setNumberFormat,
+  stepDecimals,
   toggleStyle,
+  toggleWrap,
 } from "@/lib/tables/actions";
 import { NOTE_COLOR_SLOTS, getNotePaletteSize, noteColorVar } from "@/lib/colors/noteColors";
 import type { CellColor, CellStyle } from "@/lib/tables/styles";
@@ -452,6 +457,29 @@ export function TableShapeComponent({ shape }: { shape: TableShape }) {
       { label: "Bold", checked: !!anchor.bold, run: () => toggleStyle(editor, shape.id, "bold") },
       { label: "Italic", checked: !!anchor.italic, run: () => toggleStyle(editor, shape.id, "italic") },
       { label: "Strikethrough", checked: !!anchor.strike, run: () => toggleStyle(editor, shape.id, "strike") },
+      { label: "Wrap text", checked: !!anchor.wrap, run: () => toggleWrap(editor, shape.id) },
+      {
+        label: "Number format",
+        children: [
+          ...NUMBER_FORMATS.map((f) => ({
+            label: f.label,
+            checked: (anchor.numFmt ?? "general") === f.id,
+            run: () => setNumberFormat(editor, shape.id, f.id),
+          })),
+          { separator: true } as TableMenuItem,
+          { label: "Increase decimals", run: () => stepDecimals(editor, shape.id, 1) },
+          { label: "Decrease decimals", run: () => stepDecimals(editor, shape.id, -1) },
+        ],
+      },
+      {
+        label: "Borders",
+        children: [
+          { label: "All", run: () => setBorders(editor, shape.id, "all") },
+          { label: "Outside", run: () => setBorders(editor, shape.id, "outside") },
+          { label: "Thick outside", run: () => setBorders(editor, shape.id, "thick-outside") },
+          { label: "None", run: () => setBorders(editor, shape.id, "none") },
+        ],
+      },
       { label: "Fill", children: colorItems("fill") },
       { label: "Text color", children: colorItems("color") },
       {

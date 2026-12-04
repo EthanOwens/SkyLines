@@ -1,9 +1,16 @@
 import { memo, type KeyboardEvent as ReactKeyboardEvent, type Ref } from "react";
 import { cellKey } from "@/lib/tables/formula";
-import { cssColor, type CellStyle } from "@/lib/tables/styles";
+import { cssColor, type BorderStyle, type CellStyle } from "@/lib/tables/styles";
 
 const H_ALIGN = { left: "flex-start", center: "center", right: "flex-end" } as const;
 const V_ALIGN = { top: "flex-start", middle: "center", bottom: "flex-end" } as const;
+
+function edgeCss(style: BorderStyle | undefined, fallback: string | undefined) {
+  if (style === "none") return "none";
+  if (style === "thin") return "1px solid var(--foreground)";
+  if (style === "thick") return "3px solid var(--foreground)";
+  return fallback;
+}
 
 type TableCellProps = {
   col: number;
@@ -12,6 +19,13 @@ type TableCellProps = {
   cellStyle: CellStyle | undefined;
   isSelected: boolean;
   inRange: boolean;
+  // Resolved edge styles; undefined draws the default gridline (or nothing on top/left).
+  borderTop: BorderStyle | undefined;
+  borderRight: BorderStyle | undefined;
+  borderBottom: BorderStyle | undefined;
+  borderLeft: BorderStyle | undefined;
+  // Width of the empty cells to the right that this cell's text may overflow into.
+  spill: number;
   // Non-null only for the cell whose input is open.
   editValue: string | null;
   inputRef: Ref<HTMLInputElement>;
@@ -29,6 +43,11 @@ export const TableCell = memo(function TableCell({
   cellStyle,
   isSelected,
   inRange,
+  borderTop,
+  borderRight,
+  borderBottom,
+  borderLeft,
+  spill,
   editValue,
   inputRef,
   onStartEdit,
@@ -37,6 +56,7 @@ export const TableCell = memo(function TableCell({
   onEditBlur,
 }: TableCellProps) {
   const fill = cellStyle?.fill ? cssColor(cellStyle.fill) : undefined;
+  const wrap = !!cellStyle?.wrap;
   const hAlign = cellStyle?.hAlign ?? "left";
   const rangeTint = "color-mix(in srgb, var(--ring) 18%, transparent)";
   return (
@@ -44,11 +64,17 @@ export const TableCell = memo(function TableCell({
       data-cell={cellKey(col, row)}
       data-col={col}
       data-row={row}
+      data-border-top={borderTop}
+      data-border-right={borderRight}
+      data-border-bottom={borderBottom}
+      data-border-left={borderLeft}
       onDoubleClick={() => onStartEdit(col, row)}
       style={{
         position: "relative",
-        borderRight: "1px solid var(--border)",
-        borderBottom: "1px solid var(--border)",
+        borderTop: edgeCss(borderTop, undefined),
+        borderLeft: edgeCss(borderLeft, undefined),
+        borderRight: edgeCss(borderRight, "1px solid var(--border)"),
+        borderBottom: edgeCss(borderBottom, "1px solid var(--border)"),
         boxSizing: "border-box",
         padding: "0 6px",
         display: "flex",
@@ -59,8 +85,11 @@ export const TableCell = memo(function TableCell({
         textDecoration: cellStyle?.strike ? "line-through" : undefined,
         color: cellStyle?.color ? cssColor(cellStyle.color) : undefined,
         fontSize: cellStyle?.fontSize,
-        whiteSpace: "nowrap",
-        overflow: "hidden",
+        whiteSpace: wrap ? "normal" : "nowrap",
+        overflowWrap: wrap ? "anywhere" : undefined,
+        textAlign: hAlign,
+        overflow: spill > 0 ? "visible" : "hidden",
+        zIndex: spill > 0 ? 1 : undefined,
         backgroundColor: fill,
         backgroundImage: inRange && !isSelected ? `linear-gradient(${rangeTint}, ${rangeTint})` : undefined,
         outline: isSelected ? "2px solid var(--ring)" : undefined,
@@ -88,6 +117,17 @@ export const TableCell = memo(function TableCell({
             font: "inherit",
           }}
         />
+      ) : spill > 0 ? (
+        <span
+          data-cell-spill={spill}
+          style={{ flexShrink: 0, width: `calc(100% + ${spill}px)`, overflow: "hidden", textOverflow: "clip" }}
+        >
+          {display}
+        </span>
+      ) : wrap ? (
+        <span data-cell-wrap="" style={{ maxHeight: "100%", overflow: "hidden" }}>
+          {display}
+        </span>
       ) : (
         display
       )}

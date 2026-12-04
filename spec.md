@@ -215,7 +215,7 @@ Test steps:
 
 ### T8 Number formats, wrap text and borders
 
-Status: todo
+Status: done
 Depends on: T7
 Tester: yes, displayed text and computed borders are observable
 
@@ -624,3 +624,4 @@ Test steps:
 - [x] T5 Table code split and selection in the store
 - [x] T6 Table ribbon tab and nested right-click menus
 - [x] T7 Cell styling: text, alignment and fill
+- [x] T8 Number formats, wrap text and borders

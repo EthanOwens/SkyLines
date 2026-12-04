@@ -14,9 +14,12 @@ import {
   ChevronDown,
   Eraser,
   Italic,
+  MoveLeft,
+  MoveRight,
   PaintBucket,
   Strikethrough,
   Type,
+  WrapText,
 } from "lucide-react";
 import { HexColorInput, HexColorPicker } from "react-colorful";
 import type { TableShape } from "@/components/canvas/TableShape";
@@ -37,10 +40,15 @@ import {
   insertAtSelection,
   selectedIndices,
   selectionFor,
+  setBorders,
+  setNumberFormat,
+  stepDecimals,
   tableGridElement,
   toggleStyle,
+  toggleWrap,
 } from "@/lib/tables/actions";
 import { cellKey } from "@/lib/tables/formula";
+import { NUMBER_FORMATS } from "@/lib/tables/format";
 import { MAX_COLUMNS, MAX_ROWS } from "@/lib/tables/grid";
 import { DEFAULT_FONT_SIZE, FONT_SIZES, cssColor, type CellStyle } from "@/lib/tables/styles";
 import { useAppStore } from "@/stores/appStore";
@@ -62,12 +70,22 @@ function GroupDivider() {
 
 type LineItem = { label: string; run: () => void; disabled: boolean };
 
-function LineDropdown({ label, shapeId, items }: { label: string; shapeId: TLShapeId; items: LineItem[] }) {
+function LineDropdown({
+  label,
+  shapeId,
+  items,
+  format,
+}: {
+  label: string;
+  shapeId: TLShapeId;
+  items: LineItem[];
+  format?: string;
+}) {
   return (
     <DropdownMenu>
       <DropdownMenuTrigger
         render={
-          <Button variant="ghost" size="sm" className="h-7 gap-1 px-2 text-xs" aria-label={label}>
+          <Button variant="ghost" size="sm" className="h-7 gap-1 px-2 text-xs" aria-label={label} data-table-format={format}>
             {label}
             <ChevronDown className="h-2.5 w-2.5" />
           </Button>
@@ -299,6 +317,39 @@ function FormatGroup({
       <FormatButton field="vAlign-bottom" label="Align bottom" active={style.vAlign === "bottom"} onPress={align("vAlign", "bottom")}>
         <AlignVerticalJustifyEnd className="h-3.5 w-3.5" />
       </FormatButton>
+      <FormatButton field="wrap" label="Wrap text" active={!!style.wrap} onPress={act(() => toggleWrap(editor, shapeId))}>
+        <WrapText className="h-3.5 w-3.5" />
+      </FormatButton>
+      <select
+        aria-label="Number format"
+        data-table-format="numFmt"
+        value={style.numFmt ?? "general"}
+        onChange={(e) => act(() => setNumberFormat(editor, shapeId, e.target.value))()}
+        className="h-7 rounded-md border border-input bg-transparent px-1 text-xs"
+      >
+        {NUMBER_FORMATS.map((f) => (
+          <option key={f.id} value={f.id}>
+            {f.label}
+          </option>
+        ))}
+      </select>
+      <FormatButton field="decimals-decrease" label="Decrease decimals" active={false} onPress={act(() => stepDecimals(editor, shapeId, -1))}>
+        <MoveLeft className="h-3.5 w-3.5" />
+      </FormatButton>
+      <FormatButton field="decimals-increase" label="Increase decimals" active={false} onPress={act(() => stepDecimals(editor, shapeId, 1))}>
+        <MoveRight className="h-3.5 w-3.5" />
+      </FormatButton>
+      <LineDropdown
+        label="Borders"
+        format="borders"
+        shapeId={shapeId}
+        items={[
+          { label: "All", run: act(() => setBorders(editor, shapeId, "all")), disabled: false },
+          { label: "Outside", run: act(() => setBorders(editor, shapeId, "outside")), disabled: false },
+          { label: "Thick outside", run: act(() => setBorders(editor, shapeId, "thick-outside")), disabled: false },
+          { label: "None", run: act(() => setBorders(editor, shapeId, "none")), disabled: false },
+        ]}
+      />
     </Group>
   );
 }

@@ -9,6 +9,7 @@ import {
   MAX_COLUMNS,
   MAX_ROWS,
   deleteLines,
+  getCellDisplay,
   insertLines,
   parseTsv,
   span,
@@ -19,7 +20,8 @@ import {
   type Pos,
   type Range,
 } from "./grid.ts";
-import { patchStyles, type CellStyle, type StylePatch } from "./styles.ts";
+import { decimalsPatch } from "./format.ts";
+import { applyBorders, patchStyles, type BorderMode, type CellStyle, type StylePatch } from "./styles.ts";
 
 export function applyGrid(editor: Editor, shapeId: TLShapeId, next: GridWithSize, label: string) {
   editor.markHistoryStoppingPoint(label);
@@ -195,6 +197,37 @@ export function anchorStyle(editor: Editor, shapeId: TLShapeId): CellStyle {
 
 export function toggleStyle(editor: Editor, shapeId: TLShapeId, field: "bold" | "italic" | "strike") {
   applyStyle(editor, shapeId, { [field]: anchorStyle(editor, shapeId)[field] ? undefined : true });
+}
+
+export function toggleWrap(editor: Editor, shapeId: TLShapeId) {
+  applyStyle(editor, shapeId, { wrap: anchorStyle(editor, shapeId).wrap ? undefined : true });
+}
+
+export function setNumberFormat(editor: Editor, shapeId: TLShapeId, numFmt: string) {
+  applyStyle(editor, shapeId, { numFmt: numFmt === "general" ? undefined : numFmt, decimals: undefined });
+}
+
+// Steps the anchor cell's decimals and gives the whole selection the result.
+export function stepDecimals(editor: Editor, shapeId: TLShapeId, delta: 1 | -1) {
+  const sel = selectionFor(editor, shapeId);
+  const latest = editor.getShape<TableShape>(shapeId);
+  if (!sel || !latest) return;
+  const { cells, colWidths, rowHeights } = latest.props;
+  const display = getCellDisplay(cells, colWidths.length, rowHeights.length)(cellKey(sel.anchor.col, sel.anchor.row));
+  const patch = decimalsPatch(anchorStyle(editor, shapeId), display, delta);
+  if (patch) applyStyle(editor, shapeId, patch);
+}
+
+export function setBorders(editor: Editor, shapeId: TLShapeId, mode: BorderMode) {
+  const sel = selectionFor(editor, shapeId);
+  const latest = editor.getShape<TableShape>(shapeId);
+  if (!sel || !latest) return;
+  editor.markHistoryStoppingPoint("table borders");
+  editor.updateShape<TableShape>({
+    id: shapeId,
+    type: "table",
+    props: { styles: applyBorders(latest.props.styles, sel.ranges, mode, sel.cols, sel.rows) },
+  });
 }
 
 export function tableGridElement(shapeId: TLShapeId) {

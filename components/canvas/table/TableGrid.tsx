@@ -1,5 +1,6 @@
 import type { KeyboardEvent as ReactKeyboardEvent, Ref, TouchEventHandler } from "react";
 import { cellKey, columnLabel } from "@/lib/tables/formula";
+import { formatCellValue } from "@/lib/tables/format";
 import type { Pos } from "@/lib/tables/grid";
 import type { CellStyle } from "@/lib/tables/styles";
 import { TableCell } from "./TableCell";
@@ -55,6 +56,16 @@ export function TableGrid({
   onEditKeyDown,
   onEditBlur,
 }: TableGridProps) {
+  // Extra width an unwrapped, left-aligned cell's text may use: the empty cells to its right.
+  const spillFor = (c: number, r: number, style: CellStyle | undefined) => {
+    if (style?.wrap || (style?.hAlign ?? "left") !== "left" || displayCell(cellKey(c, r)) === "") return 0;
+    let extra = 0;
+    for (let n = c + 1; n < colWidths.length; n++) {
+      if (displayCell(cellKey(n, r)) !== "" || (editingCell?.col === n && editingCell.row === r)) break;
+      extra += colWidths[n];
+    }
+    return extra;
+  };
   return (
     <div style={{ display: "contents" }} onPointerDownCapture={onPointerDownCapture} onTouchEndCapture={onTouchEndCapture}>
       {colWidths.map((_, c) => (
@@ -81,23 +92,34 @@ export function TableGrid({
               />
             )}
           </div>
-          {colWidths.map((_, c) => (
-            <TableCell
-              key={c}
-              col={c}
-              row={r}
-              display={displayCell(cellKey(c, r))}
-              cellStyle={styles[cellKey(c, r)]}
-              isSelected={isEditing && selected.col === c && selected.row === r}
-              inRange={isEditing && inSelection({ col: c, row: r })}
-              editValue={editingCell?.col === c && editingCell.row === r ? editingCell.value : null}
-              inputRef={inputRef}
-              onStartEdit={onStartEdit}
-              onEditChange={onEditChange}
-              onEditKeyDown={onEditKeyDown}
-              onEditBlur={onEditBlur}
-            />
-          ))}
+          {colWidths.map((_, c) => {
+            const style = styles[cellKey(c, r)];
+            // Each shared edge is drawn once, by the cell above or to its left.
+            const right = style?.border?.right ?? styles[cellKey(c + 1, r)]?.border?.left;
+            const bottom = style?.border?.bottom ?? styles[cellKey(c, r + 1)]?.border?.top;
+            return (
+              <TableCell
+                key={c}
+                col={c}
+                row={r}
+                display={formatCellValue(displayCell(cellKey(c, r)), style)}
+                cellStyle={style}
+                borderTop={r === 0 ? style?.border?.top : undefined}
+                borderRight={right}
+                borderBottom={bottom}
+                borderLeft={c === 0 ? style?.border?.left : undefined}
+                spill={spillFor(c, r, style)}
+                isSelected={isEditing && selected.col === c && selected.row === r}
+                inRange={isEditing && inSelection({ col: c, row: r })}
+                editValue={editingCell?.col === c && editingCell.row === r ? editingCell.value : null}
+                inputRef={inputRef}
+                onStartEdit={onStartEdit}
+                onEditChange={onEditChange}
+                onEditKeyDown={onEditKeyDown}
+                onEditBlur={onEditBlur}
+              />
+            );
+          })}
         </div>
       ))}
     </div>

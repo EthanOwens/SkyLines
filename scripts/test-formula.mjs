@@ -2,7 +2,8 @@
 import assert from "node:assert/strict";
 import { createCellDisplay, rewriteFormulaRefs } from "../lib/tables/formula.ts";
 import { deleteLines, insertLines } from "../lib/tables/grid.ts";
-import { patchStyles } from "../lib/tables/styles.ts";
+import { decimalsPatch, formatCellValue } from "../lib/tables/format.ts";
+import { applyBorders, patchStyles } from "../lib/tables/styles.ts";
 
 function show(cells, key = "Z", cols = 5, rows = 6) {
   return createCellDisplay(cells, cols, rows)(key);
@@ -45,5 +46,42 @@ assert.deepEqual(patchStyles(styled, [{ c0: 0, c1: 0, r0: 0, r1: 0 }], { bold: u
 const grid = { colWidths: [100, 100], rowHeights: [28, 28], cells: {}, styles: styled };
 assert.deepEqual(Object.keys(insertLines(grid, "row", 0, 1).styles).sort(), ["A2", "A3", "B2", "B3"]);
 assert.deepEqual(Object.keys(deleteLines(grid, "row", 0, 0).styles).sort(), ["A1", "B1"]);
+
+const fmt = (v, style) => formatCellValue(v, style);
+assert.equal(fmt("1234.5", { numFmt: "number" }), "1,234.50");
+assert.equal(fmt("1234.5", { numFmt: "currency" }), "$1,234.50");
+assert.equal(fmt("1234.5", { numFmt: "percent" }), "123450%");
+assert.equal(fmt("0.125", { numFmt: "percent", decimals: 1 }), "12.5%");
+assert.equal(fmt("-1234.5", { numFmt: "currency", decimals: 0 }), "-$1,235");
+assert.equal(fmt("2469", { numFmt: "number", decimals: 0 }), "2,469");
+assert.equal(fmt("abc", { numFmt: "number" }), "abc");
+assert.equal(fmt("", { numFmt: "currency" }), "");
+assert.equal(fmt("12", undefined), "12");
+assert.equal(fmt("2026-12-02", { numFmt: "date-long" }), "Dec 2, 2026");
+assert.equal(fmt("2026-12-02", { numFmt: "date-mdy" }), "12/02/2026");
+assert.equal(fmt("2026-12-02", { numFmt: "date-dmy" }), "02/12/2026");
+assert.equal(fmt("2026-12-02", { numFmt: "date-iso" }), "2026-12-02");
+assert.equal(fmt("2026-13-02", { numFmt: "date-iso" }), "2026-13-02");
+assert.equal(fmt("46358", { numFmt: "date-iso" }), "2026-12-02");
+assert.equal(fmt("1", { numFmt: "date-iso" }), "1899-12-31");
+assert.deepEqual(decimalsPatch(undefined, "1.5", 1), { numFmt: "number", decimals: 2 });
+assert.deepEqual(decimalsPatch({ numFmt: "percent" }, "0.5", 1), { numFmt: "percent", decimals: 1 });
+assert.deepEqual(decimalsPatch({ numFmt: "number", decimals: 0 }, "1", -1), { numFmt: "number", decimals: 0 });
+assert.equal(decimalsPatch(undefined, "text", 1), null);
+
+const range = { c0: 1, c1: 2, r0: 1, r1: 2 };
+const outside = applyBorders({}, [range], "outside", 5, 5);
+assert.equal(outside.B2.border.top, "thin");
+assert.equal(outside.B2.border.left, "thin");
+assert.equal(outside.B2.border.right, undefined);
+assert.equal(outside.B1.border.bottom, "thin");
+assert.equal(outside.D2.border.left, "thin");
+assert.equal(outside.C3.border.bottom, "thin");
+assert.equal(outside.A1, undefined);
+const thick = applyBorders({}, [range], "thick-outside", 5, 5);
+assert.equal(thick.C2.border.right, "thick");
+assert.equal(applyBorders({}, [range], "all", 5, 5).B2.border.right, "thin");
+assert.deepEqual(applyBorders(outside, [{ c0: 0, c1: 4, r0: 0, r1: 4 }], "none", 5, 5), {});
+assert.equal(Object.keys(applyBorders({}, [{ c0: 0, c1: 0, r0: 0, r1: 0 }], "outside", 1, 1)).length, 1);
 
 console.log("formula tests passed");

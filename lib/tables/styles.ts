@@ -87,3 +87,53 @@ export function patchStyles(
   }
   return next;
 }
+
+export type BorderMode = "all" | "outside" | "thick-outside" | "none";
+type Side = "top" | "right" | "bottom" | "left";
+
+// Each shared edge is written on both cells that touch it, so it is drawn once and a later
+// change to either side wins cleanly.
+export function applyBorders(
+  styles: Record<string, CellStyle>,
+  ranges: Range[],
+  mode: BorderMode,
+  cols: number,
+  rows: number,
+): Record<string, CellStyle> {
+  const next = { ...styles };
+  const setSide = (col: number, row: number, side: Side, value: BorderStyle | undefined) => {
+    if (col < 0 || row < 0 || col >= cols || row >= rows) return;
+    const key = cellKey(col, row);
+    const border = { ...next[key]?.border, [side]: value };
+    if (value === undefined) delete border[side];
+    const merged: CellStyle = { ...next[key] };
+    if (Object.keys(border).length) merged.border = border;
+    else delete merged.border;
+    if (Object.keys(merged).length) next[key] = merged;
+    else delete next[key];
+  };
+  const edge = (col: number, row: number, side: Side, value: BorderStyle | undefined) => {
+    setSide(col, row, side, value);
+    if (side === "top") setSide(col, row - 1, "bottom", value);
+    else if (side === "bottom") setSide(col, row + 1, "top", value);
+    else if (side === "left") setSide(col - 1, row, "right", value);
+    else setSide(col + 1, row, "left", value);
+  };
+  const value: BorderStyle | undefined = mode === "none" ? undefined : mode === "thick-outside" ? "thick" : "thin";
+  for (const r of ranges) {
+    for (let row = r.r0; row <= r.r1; row++) {
+      for (let col = r.c0; col <= r.c1; col++) {
+        const sides: [Side, boolean][] = [
+          ["top", row === r.r0],
+          ["bottom", row === r.r1],
+          ["left", col === r.c0],
+          ["right", col === r.c1],
+        ];
+        for (const [side, outer] of sides) {
+          if (mode === "all" || mode === "none" || outer) edge(col, row, side, value);
+        }
+      }
+    }
+  }
+  return next;
+}
