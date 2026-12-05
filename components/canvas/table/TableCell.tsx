@@ -20,6 +20,9 @@ type TableCellProps = {
   cellType: CellType;
   // Only read by checkbox cells.
   checked: boolean;
+  // Only read by dropdown cells: a value that names an option is drawn as a tag in its color.
+  tagged: boolean;
+  tagColor: string | undefined;
   cellStyle: CellStyle | undefined;
   // From the table style; the cell's own fill and bold take precedence.
   tableFill: string | undefined;
@@ -55,6 +58,8 @@ export const TableCell = memo(function TableCell({
   display,
   cellType,
   checked,
+  tagged,
+  tagColor,
   cellStyle,
   tableFill,
   tableBold,
@@ -105,7 +110,7 @@ export const TableCell = memo(function TableCell({
         borderRight: edgeCss(borderRight, "1px solid var(--border)"),
         borderBottom: edgeCss(borderBottom, "1px solid var(--border)"),
         boxSizing: "border-box",
-        padding: "0 6px",
+        padding: cellType === "dropdown" ? "0 18px 0 6px" : "0 6px",
         display: "flex",
         alignItems: V_ALIGN[cellStyle?.vAlign ?? "middle"],
         justifyContent: H_ALIGN[hAlign],
@@ -158,6 +163,46 @@ export const TableCell = memo(function TableCell({
           tabIndex={-1}
           style={{ width: 14, height: 14, margin: 0, accentColor: "var(--primary)", cursor: "pointer" }}
         />
+      ) : cellType === "dropdown" ? (
+        <>
+          {display !== "" &&
+            (tagged ? (
+              <span
+                data-dropdown-tag={display}
+                style={{
+                  minWidth: 0,
+                  overflow: "hidden",
+                  textOverflow: "ellipsis",
+                  padding: "1px 8px",
+                  borderRadius: 999,
+                  background: tagColor ? `color-mix(in srgb, ${cssColor(tagColor)} 45%, transparent)` : "var(--muted)",
+                  border: `1px solid ${tagColor ? cssColor(tagColor) : "var(--border)"}`,
+                }}
+              >
+                {display}
+              </span>
+            ) : (
+              <span style={{ minWidth: 0, overflow: "hidden", textOverflow: "ellipsis" }}>{display}</span>
+            ))}
+          <span
+            data-dropdown-chevron=""
+            aria-hidden="true"
+            style={{
+              position: "absolute",
+              right: 2,
+              top: 0,
+              bottom: 0,
+              display: "flex",
+              alignItems: "center",
+              padding: "0 3px",
+              cursor: "pointer",
+              fontSize: 10,
+              color: "var(--muted-foreground)",
+            }}
+          >
+            {"▾"}
+          </span>
+        </>
       ) : spill > 0 ? (
         <span
           data-cell-spill={spill}

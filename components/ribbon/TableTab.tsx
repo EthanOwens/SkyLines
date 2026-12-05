@@ -14,6 +14,7 @@ import {
   ChevronDown,
   Eraser,
   Italic,
+  List,
   MoveLeft,
   MoveRight,
   PaintBucket,
@@ -555,15 +556,33 @@ export function TableTab({ editor }: { editor: Editor }) {
           aria-label="Cell type"
           data-table-format="cellType"
           value={anchorType}
-          onChange={(e) => act(() => setCellType(editor, shapeId, e.target.value as CellType))()}
+          onChange={(e) => {
+            const type = e.target.value as CellType;
+            if (type === "dropdown") useAppStore.getState().setDropdownRequest({ shapeId, mode: "apply" });
+            else act(() => setCellType(editor, shapeId, type))();
+          }}
           className="h-7 rounded-md border border-input bg-transparent px-1 text-xs"
         >
           {CELL_TYPES.map((t) => (
-            <option key={t.id} value={t.id} disabled={t.id === "dropdown"}>
+            <option key={t.id} value={t.id}>
               {t.label}
             </option>
           ))}
         </select>
+        {anchorType === "dropdown" && (
+          <Button
+            variant="ghost"
+            size="icon"
+            className="h-7 w-7"
+            aria-label="Edit list..."
+            title="Edit list..."
+            data-table-format="editList"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => useAppStore.getState().setDropdownRequest({ shapeId, mode: "edit" })}
+          >
+            <List className="h-3.5 w-3.5" />
+          </Button>
+        )}
       </Group>
       <GroupDivider />
       <Group label="Data" />

@@ -70,6 +70,7 @@ export function applyCellType(
   type: CellType,
   rows: number,
   headerRow: boolean | undefined,
+  listId?: string,
 ): { styles: Record<string, CellStyle>; columnTypes: ColumnTypes } {
   let nextStyles = styles;
   const nextTypes: ColumnTypes = { ...columnTypes };
@@ -77,7 +78,7 @@ export function applyCellType(
     if (r.r0 === 0 && r.r1 === rows - 1) {
       for (let c = r.c0; c <= r.c1; c++) {
         if (type === "text") delete nextTypes[String(c)];
-        else nextTypes[String(c)] = { type };
+        else nextTypes[String(c)] = listId && type === "dropdown" ? { type, listId } : { type };
       }
       nextStyles = patchStyles(nextStyles, [r], { type: undefined, listId: undefined });
       continue;
@@ -85,8 +86,13 @@ export function applyCellType(
     for (let row = r.r0; row <= r.r1; row++) {
       for (let c = r.c0; c <= r.c1; c++) {
         const base = resolveCellType(undefined, nextTypes, headerRow, c, row);
+        const baseList = nextTypes[String(c)]?.listId;
+        const inherits = type === base && (type !== "dropdown" || baseList === listId);
         const cell: Range = { c0: c, c1: c, r0: row, r1: row };
-        nextStyles = patchStyles(nextStyles, [cell], { type: type === base ? undefined : type, listId: undefined });
+        nextStyles = patchStyles(nextStyles, [cell], {
+          type: inherits ? undefined : type,
+          listId: inherits || type !== "dropdown" ? undefined : listId,
+        });
       }
     }
   }

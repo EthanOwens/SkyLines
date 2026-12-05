@@ -14,6 +14,7 @@ import { useAppStore, type TableDraft } from "@/stores/appStore";
 import { copyFor, rememberCopy } from "@/lib/tables/clipSource";
 import { blockFromTsv, buildCopyHtml, parseClipboardHtml, type ClipBlock } from "@/lib/tables/clipboard";
 import { CELL_TYPES, cellDisplay, resolveCellType } from "@/lib/tables/cellType";
+import { cellListId, findList } from "@/lib/tables/lists";
 import { cellKey, cycleRefAt, usesVolatileFunctions } from "@/lib/tables/formula";
 import { canPointAt, insertRef, isPointing, refLabel, setPointing } from "@/lib/tables/formulaEdit";
 import { NUMBER_FORMATS } from "@/lib/tables/format";
@@ -50,7 +51,7 @@ import {
 } from "@/lib/tables/actions";
 import { mergeAt, mergeTarget, removeMergesIn, type Merge } from "@/lib/tables/merges";
 import { NOTE_COLOR_SLOTS, getNotePaletteSize, noteColorVar } from "@/lib/colors/noteColors";
-import type { CellColor, CellStyle, CellType } from "@/lib/tables/styles";
+import { cssColor, type CellColor, type CellStyle, type CellType } from "@/lib/tables/styles";
 import { suppressReenterEditAfterEndingSession } from "../RichTextTool";
 import type { TableShape } from "../TableShape";
 import { AddLineButtons } from "./AddLineButtons";
@@ -77,7 +78,7 @@ export function TableShapeComponent({ shape }: { shape: TableShape }) {
   const isEditing = useIsEditing(shape.id);
   const gridRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
-  const [menu, setMenu] = useState<{ x: number; y: number; header: string | null } | null>(null);
+  const [menu, setMenu] = useState<{ x: number; y: number; header: string | null; items?: TableMenuItem[] } | null>(null);
   const dragCleanupRef = useRef<(() => void) | null>(null);
   const [moveDrop, setMoveDrop] = useState<MoveDrop | null>(null);
   const draft = useAppStore((s) => s.tableDraft);
@@ -206,6 +207,29 @@ export function TableShapeComponent({ shape }: { shape: TableShape }) {
     select(pos);
     const value = (type === "date" ? undefined : initial) ?? cells[cellKey(pos.col, pos.row)] ?? "";
     setDraft({ ...pos, value, caret: value.length, from: "cell", pointed: null });
+  }
+
+  // Lists the options under the cell; picking one stores its text, Clear empties the cell.
+  function openDropdown(pos: Pos) {
+    const { settings } = shape.props;
+    const list = findList(
+      settings.lists,
+      cellListId(styles[cellKey(pos.col, pos.row)], settings.columnTypes, settings.headerRow, pos.col, pos.row),
+    );
+    const rect = gridRef.current?.querySelector<HTMLElement>(`[data-cell="${cellKey(pos.col, pos.row)}"]`)?.getBoundingClientRect();
+    if (!rect) return;
+    const current = cells[cellKey(pos.col, pos.row)] ?? "";
+    const items: TableMenuItem[] = [
+      ...(list?.options ?? []).map((o) => ({
+        label: o.value,
+        swatch: o.color ? cssColor(o.color) : undefined,
+        checked: o.value === current,
+        run: () => setCellValue(editor, shape.id, pos, o.value),
+      })),
+      ...(list?.options.length ? [{ separator: true } as TableMenuItem] : []),
+      { label: "Clear", run: () => setCellValue(editor, shape.id, pos, "") },
+    ];
+    setMenu({ x: rect.left, y: rect.bottom, header: null, items });
   }
 
   function finishEdit(move: Pos | null, save: boolean) {
@@ -437,6 +461,12 @@ export function TableShapeComponent({ shape }: { shape: TableShape }) {
     }
     if (!cell) return;
     const pos = { col: Number(cell.dataset.col), row: Number(cell.dataset.row) };
+    if (target.closest("[data-dropdown-chevron]") && e.button === 0) {
+      select(pos);
+      gridRef.current?.focus();
+      openDropdown(pos);
+      return;
+    }
     if (target.closest("[data-checkbox]")) {
       if (e.button === 0 && !e.shiftKey) {
         select(pos);
@@ -517,9 +547,13 @@ export function TableShapeComponent({ shape }: { shape: TableShape }) {
       ArrowLeft: { col: -1, row: 0 },
       ArrowRight: { col: 1, row: 0 },
     };
-    const move = moves[e.key];
+    const move = e.altKey ? undefined : moves[e.key];
     if (move) {
       select(step(e.shiftKey ? focused : selected, move.col, move.row), e.shiftKey);
+    } else if (e.altKey && e.key === "ArrowDown" && typeAt(selected) === "dropdown") {
+      openDropdown(selected);
+    } else if (e.key === "Enter" && typeAt(selected) === "dropdown") {
+      openDropdown(selected);
     } else if (e.key === "Enter" || e.key === "F2") {
       startEdit(selected);
     } else if (e.key === "Tab") {
@@ -581,8 +615,10 @@ export function TableShapeComponent({ shape }: { shape: TableShape }) {
     children: CELL_TYPES.map((t) => ({
       label: t.label,
       checked: anchorType === t.id,
-      disabled: t.id === "dropdown",
-      run: () => setCellType(editor, shape.id, t.id),
+      run: () =>
+        t.id === "dropdown"
+          ? useAppStore.getState().setDropdownRequest({ shapeId: shape.id, mode: "apply" })
+          : setCellType(editor, shape.id, t.id),
     })),
   };
   const lineMenu = [
@@ -644,6 +680,14 @@ export function TableShapeComponent({ shape }: { shape: TableShape }) {
     },
     { label: "Clear", run: () => clearRanges(editor, shape.id, allRanges) },
     cellTypeMenu,
+    ...(anchorType === "dropdown"
+      ? [
+          {
+            label: "Edit list...",
+            run: () => useAppStore.getState().setDropdownRequest({ shapeId: shape.id, mode: "edit" }),
+          },
+        ]
+      : []),
   ];
   const anchor = anchorStyle(editor, shape.id);
   const colorItems = (field: "fill" | "color"): TableMenuItem[] => [
@@ -835,7 +879,7 @@ export function TableShapeComponent({ shape }: { shape: TableShape }) {
         anchor={editingCell?.from === "cell" ? inputRef.current : null}
         onPick={pickSuggestion}
       />
-      {menu && <TableContextMenu position={menu} items={menuItems} onClose={closeMenu} onRun={runMenuItem} />}
+      {menu && <TableContextMenu position={menu} items={menu.items ?? menuItems} onClose={closeMenu} onRun={runMenuItem} />}
     </HTMLContainer>
   );
 }

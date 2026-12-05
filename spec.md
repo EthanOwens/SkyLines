@@ -439,7 +439,7 @@ Test steps:
 
 ### T18 Dropdown cells with editable option lists
 
-Status: todo
+Status: done
 Depends on: T17
 Tester: yes, lists and stored values are observable; the dropdown UI is clickable in the DOM
 
@@ -634,3 +634,4 @@ Test steps:
 - [x] T15 Conditional formatting
 - [x] T16 Formula bar and selection summary
 - [x] T17 Checkbox and date cells
+- [x] T18 Dropdown cells with editable option lists

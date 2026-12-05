@@ -3,6 +3,7 @@ import { cellKey, columnLabel, type createCellDisplay } from "@/lib/tables/formu
 import { conditionalStyle, type ConditionalRule } from "@/lib/tables/conditional";
 import { cellDisplay, isChecked, resolveCellType } from "@/lib/tables/cellType";
 import type { Pos } from "@/lib/tables/grid";
+import { cellListId, findList, optionFor } from "@/lib/tables/lists";
 import { mergeAt, type Merge } from "@/lib/tables/merges";
 import { tableStyleFor, type CellStyle, type TableSettings } from "@/lib/tables/styles";
 import { TableCell } from "./TableCell";
@@ -126,6 +127,8 @@ export function TableGrid({
             const tableStyle = tableStyleFor(settings, r);
             const type = resolveCellType(style, settings.columnTypes, settings.headerRow, c, r);
             const shown = displayCell(cellKey(c, r));
+            const list = type === "dropdown" ? findList(settings.lists, cellListId(style, settings.columnTypes, settings.headerRow, c, r)) : undefined;
+            const option = optionFor(list, cells[cellKey(c, r)] ?? "");
             const ruleStyle = rules.length ? conditionalStyle(rules, c, r, { display: displayCell, truthy: displayCell.truthy }) : undefined;
             return (
               <TableCell
@@ -135,6 +138,8 @@ export function TableGrid({
                 display={cellDisplay(cells[cellKey(c, r)] ?? "", shown, style, type)}
                 cellType={type}
                 checked={type === "checkbox" && isChecked(shown)}
+                tagged={!!option}
+                tagColor={option?.color}
                 cellStyle={style}
                 tableFill={tableStyle.fill}
                 tableBold={tableStyle.bold}
@@ -143,7 +148,7 @@ export function TableGrid({
                 borderRight={right}
                 borderBottom={bottom}
                 borderLeft={c === 0 ? style?.border?.left : undefined}
-                spill={type === "checkbox" ? 0 : spillFor(c, lastCol, r, style)}
+                spill={type === "checkbox" || type === "dropdown" ? 0 : spillFor(c, lastCol, r, style)}
                 spanCols={lastCol - c + 1}
                 spanRows={lastRow - r + 1}
                 isSelected={isEditing && selected.col === c && selected.row === r}

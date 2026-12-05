@@ -21,6 +21,19 @@ import {
   resolveCellType,
   toggledCheckbox,
 } from "../lib/tables/cellType.ts";
+import {
+  addOption,
+  cellListId,
+  cleanLists,
+  dropListReferences,
+  makeList,
+  moveOption,
+  optionFor,
+  recolorOption,
+  removeOption,
+  renameInCells,
+  renameOption,
+} from "../lib/tables/lists.ts";
 import { decimalsPatch, formatCellValue } from "../lib/tables/format.ts";
 import { applyBorders, patchStyles, presetColors, presetFor, tableStyleFor } from "../lib/tables/styles.ts";
 import {
@@ -631,6 +644,69 @@ assert.equal(sanitizeStyle("x"), undefined);
   assert.deepEqual(insertLines(g, "row", 0, 1).columnTypes, ct);
   assert.deepEqual(deleteLines(g, "col", 0, 0).columnTypes, { 0: { type: "checkbox" }, 2: { type: "date" } });
   assert.deepEqual(moveLines(g, "col", 1, 1, 2).columnTypes, { 2: { type: "checkbox" }, 3: { type: "date" } });
+  // Dropdown lists: applying a list, renaming, deleting and reordering options.
+  const list = makeList("l1", "Status", ["To do", "Doing", "Done"]);
+  assert.deepEqual(list.options.map((o) => o.value), ["To do", "Doing", "Done"]);
+  assert.equal(optionFor(list, "Doing")?.value, "Doing");
+  assert.equal(optionFor(list, "doing"), undefined);
+  assert.equal(optionFor(list, ""), undefined);
+  const colC = [{ c0: 2, c1: 2, r0: 0, r1: 4 }];
+  const dd = applyCellType({}, undefined, colC, "dropdown", 5, false, "l1");
+  assert.deepEqual(dd.columnTypes, { 2: { type: "dropdown", listId: "l1" } });
+  assert.equal(cellListId(undefined, dd.columnTypes, false, 2, 1), "l1");
+  assert.equal(cellListId(undefined, dd.columnTypes, true, 2, 0), undefined);
+  assert.equal(cellListId(undefined, dd.columnTypes, false, 1, 1), undefined);
+  const own = applyCellType({}, undefined, [{ c0: 0, c1: 0, r0: 1, r1: 1 }], "dropdown", 5, false, "l2");
+  assert.deepEqual(own.styles, { A2: { type: "dropdown", listId: "l2" } });
+  assert.equal(cellListId(own.styles.A2, {}, false, 0, 1), "l2");
+  // A cell already on the column's list stores nothing; one on another list stores its own.
+  assert.deepEqual(applyCellType({}, dd.columnTypes, [{ c0: 2, c1: 2, r0: 1, r1: 1 }], "dropdown", 5, false, "l1").styles, {});
+  assert.deepEqual(applyCellType({}, dd.columnTypes, [{ c0: 2, c1: 2, r0: 1, r1: 1 }], "dropdown", 5, false, "l2").styles, {
+    C2: { type: "dropdown", listId: "l2" },
+  });
+  assert.deepEqual(applyCellType(own.styles, undefined, [{ c0: 0, c1: 0, r0: 1, r1: 1 }], "text", 5, false).styles, {});
+
+  // Rename updates only dropdown cells on that list holding the old text.
+  const renamed = renameOption(list, 1, " In progress ");
+  assert.deepEqual([renamed.from, renamed.to], ["Doing", "In progress"]);
+  assert.deepEqual(renamed.list.options.map((o) => o.value), ["To do", "In progress", "Done"]);
+  assert.equal(renameOption(list, 1, "Done"), null);
+  assert.equal(renameOption(list, 1, "  "), null);
+  assert.equal(renameOption(list, 1, "Doing"), null);
+  const ddCells = { C1: "Doing", C2: "Done", C3: "Doing", D1: "Doing", A2: "Doing", A3: "Doing" };
+  const ddStyles = { A2: { type: "dropdown", listId: "l2" } };
+  const after = renameInCells(ddCells, ddStyles, dd.columnTypes, false, "l1", "Doing", "In progress");
+  assert.deepEqual(after, { C1: "In progress", C2: "Done", C3: "In progress", D1: "Doing", A2: "Doing", A3: "Doing" });
+  assert.equal(renameInCells(ddCells, ddStyles, dd.columnTypes, true, "l1", "Doing", "X").C1, "Doing");
+  assert.equal(renameInCells(ddCells, ddStyles, dd.columnTypes, false, "l2", "Doing", "X").A2, "X");
+
+  // Deleting an option leaves cell text alone; the text just stops matching a tag.
+  const withoutDone = removeOption(list, 2);
+  assert.deepEqual(withoutDone.options.map((o) => o.value), ["To do", "Doing"]);
+  assert.equal(optionFor(withoutDone, "Done"), undefined);
+  assert.deepEqual(ddCells.C2, "Done");
+
+  // Reordering and remapping a deleted list's references.
+  assert.deepEqual(moveOption(list, 0, 1).options.map((o) => o.value), ["Doing", "To do", "Done"]);
+  assert.equal(moveOption(list, 0, -1), list);
+  assert.equal(moveOption(list, 2, 1), list);
+  assert.equal(addOption(list).options[3].value, "Option 4");
+  assert.equal(addOption({ ...list, options: [{ value: "Option 1" }] }).options[1].value, "Option 2");
+  const dropped = dropListReferences({ ...ddStyles, B1: { bold: true }, A5: { type: "dropdown", listId: "l2", bold: true } }, dd.columnTypes, "l2");
+  assert.deepEqual(dropped.styles, { B1: { bold: true }, A5: { bold: true } });
+  assert.deepEqual(dropped.columnTypes, dd.columnTypes);
+  assert.deepEqual(dropListReferences({}, dd.columnTypes, "l1").columnTypes, {});
+
+  // Saved lists carry no undefined at any depth.
+  const dirty = [{ id: "l1", name: "S", options: [{ value: "a", color: undefined }, { value: "b", color: "note-2" }] }];
+  const cleanedLists = cleanLists(dirty);
+  assert.deepEqual(cleanedLists, [{ id: "l1", name: "S", options: [{ value: "a" }, { value: "b", color: "note-2" }] }]);
+  const noUndefined = (v) => JSON.stringify(v) === JSON.stringify(JSON.parse(JSON.stringify(v))) && !JSON.stringify(v, (_, x) => (x === undefined ? "UNDEF" : x)).includes("UNDEF");
+  assert.ok(noUndefined(cleanedLists));
+  assert.ok(!("color" in recolorOption(list, 0, undefined).options[0]));
+  assert.equal(recolorOption(list, 0, "#112233").options[0].color, "#112233");
+  assert.ok(noUndefined(recolorOption(list, 0, undefined)));
+  assert.ok(noUndefined(dd.styles) && noUndefined(own.styles) && noUndefined(dd.columnTypes));
 }
 
 console.log("formula tests passed");

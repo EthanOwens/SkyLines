@@ -4,7 +4,7 @@
 import type { Editor, TLShapeId } from "@tldraw/tldraw";
 import type { TableShape } from "@/components/canvas/TableShape";
 import { useAppStore } from "@/stores/appStore";
-import { applyCellType, toggledCheckbox, type ColumnTypes } from "./cellType.ts";
+import { applyCellType, cleanColumnTypes, toggledCheckbox, type ColumnTypes } from "./cellType.ts";
 import { pasteOffset, type ClipBlock } from "./clipboard.ts";
 import { cleanRules, parseRules, type ConditionalRule } from "./conditional.ts";
 import { cellKey, shiftFormula } from "./formula.ts";
@@ -23,8 +23,9 @@ import {
   type Range,
 } from "./grid.ts";
 import { decimalsPatch } from "./format.ts";
+import { cleanLists, dropListReferences, renameInCells, renameOption, replaceList } from "./lists.ts";
 import { addMerge, expandToMerges, hasHiddenContent, mergeAt, mergeTarget, removeMergesIn, type Merge } from "./merges.ts";
-import { applyBorders, patchStyles, type BorderMode, type CellStyle, type CellType, type StylePatch, type TableSettings } from "./styles.ts";
+import { applyBorders, patchStyles, type BorderMode, type CellStyle, type CellType, type DropdownList, type StylePatch, type TableSettings } from "./styles.ts";
 
 // The grid helpers track merges and conditional rules next to the sizes and cells; they live in settings.
 export function gridOf(props: TableShape["props"]): Grid {
@@ -38,7 +39,7 @@ export function gridOf(props: TableShape["props"]): Grid {
 
 function settingsWith(
   settings: TableShape["props"]["settings"],
-  patch: { merges?: Merge[]; conditional?: ConditionalRule[]; columnTypes?: ColumnTypes },
+  patch: { merges?: Merge[]; conditional?: ConditionalRule[]; columnTypes?: ColumnTypes; lists?: DropdownList[] },
 ) {
   const next: Record<string, unknown> = { ...settings };
   for (const [key, value] of Object.entries(patch)) {
@@ -290,17 +291,69 @@ export function toggleWrap(editor: Editor, shapeId: TLShapeId) {
 }
 
 // Gives the selection a cell type; whole-column selections set the column's type. One undo step.
-export function setCellType(editor: Editor, shapeId: TLShapeId, type: CellType) {
+export function setCellType(editor: Editor, shapeId: TLShapeId, type: CellType, listId?: string) {
   const sel = selectionFor(editor, shapeId);
   const latest = editor.getShape<TableShape>(shapeId);
   if (!sel || !latest) return;
   const { settings } = latest.props;
-  const next = applyCellType(latest.props.styles, settings.columnTypes, sel.ranges, type, sel.rows, settings.headerRow);
+  const next = applyCellType(latest.props.styles, settings.columnTypes, sel.ranges, type, sel.rows, settings.headerRow, listId);
   editor.markHistoryStoppingPoint("table cell type");
   editor.updateShape<TableShape>({
     id: shapeId,
     type: "table",
     props: { styles: next.styles, settings: settingsWith(settings, { columnTypes: next.columnTypes }) },
+  });
+}
+
+// Replaces the dropdown lists. One undo step.
+export function setLists(editor: Editor, shapeId: TLShapeId, lists: DropdownList[], label = "dropdown lists") {
+  const latest = editor.getShape<TableShape>(shapeId);
+  if (!latest) return;
+  editor.markHistoryStoppingPoint(label);
+  editor.updateShape<TableShape>({
+    id: shapeId,
+    type: "table",
+    props: { settings: settingsWith(latest.props.settings, { lists: cleanLists(lists) }) },
+  });
+}
+
+// Renames an option and the cells holding it in one step. False when the label is refused.
+export function renameListOption(editor: Editor, shapeId: TLShapeId, listId: string, index: number, label: string) {
+  const latest = editor.getShape<TableShape>(shapeId);
+  const list = latest?.props.settings.lists?.find((l) => l.id === listId);
+  if (!latest || !list) return false;
+  const renamed = renameOption(list, index, label);
+  if (!renamed) return false;
+  const { settings, cells, styles } = latest.props;
+  editor.markHistoryStoppingPoint("rename dropdown option");
+  editor.updateShape<TableShape>({
+    id: shapeId,
+    type: "table",
+    props: {
+      cells: renameInCells(cells, styles, settings.columnTypes, settings.headerRow, listId, renamed.from, renamed.to),
+      settings: settingsWith(settings, { lists: cleanLists(replaceList(settings.lists ?? [], renamed.list)) }),
+    },
+  });
+  return true;
+}
+
+// Deletes a list; the cells that used it keep their text as normal cells.
+export function deleteList(editor: Editor, shapeId: TLShapeId, listId: string) {
+  const latest = editor.getShape<TableShape>(shapeId);
+  if (!latest) return;
+  const { settings, styles } = latest.props;
+  const dropped = dropListReferences(styles, settings.columnTypes, listId);
+  editor.markHistoryStoppingPoint("delete dropdown list");
+  editor.updateShape<TableShape>({
+    id: shapeId,
+    type: "table",
+    props: {
+      styles: dropped.styles,
+      settings: settingsWith(settings, {
+        lists: cleanLists(settings.lists?.filter((l) => l.id !== listId)),
+        columnTypes: cleanColumnTypes(dropped.columnTypes),
+      }),
+    },
   });
 }
 
