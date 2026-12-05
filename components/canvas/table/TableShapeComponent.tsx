@@ -10,10 +10,11 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
 } from "react";
 import { HTMLContainer, stopEventPropagation, useEditor as useTldrawEditor, useIsEditing } from "@tldraw/tldraw";
-import { useAppStore } from "@/stores/appStore";
+import { useAppStore, type TableDraft } from "@/stores/appStore";
 import { copyFor, rememberCopy } from "@/lib/tables/clipSource";
 import { blockFromTsv, buildCopyHtml, parseClipboardHtml, type ClipBlock } from "@/lib/tables/clipboard";
 import { cellKey, cycleRefAt, usesVolatileFunctions } from "@/lib/tables/formula";
+import { canPointAt, insertRef, isPointing, refLabel, setPointing } from "@/lib/tables/formulaEdit";
 import { NUMBER_FORMATS, formatCellValue } from "@/lib/tables/format";
 import {
   MAX_COLUMNS,
@@ -50,6 +51,7 @@ import type { CellColor, CellStyle } from "@/lib/tables/styles";
 import { suppressReenterEditAfterEndingSession } from "../RichTextTool";
 import type { TableShape } from "../TableShape";
 import { AddLineButtons } from "./AddLineButtons";
+import { FormulaSuggestions, useFormulaSuggest } from "./FormulaSuggestions";
 import { TableContextMenu, type TableMenuItem } from "./TableContextMenu";
 import { parseRules } from "@/lib/tables/conditional";
 import { TableGrid, gutterStyle } from "./TableGrid";
@@ -75,7 +77,9 @@ export function TableShapeComponent({ shape }: { shape: TableShape }) {
   const [menu, setMenu] = useState<{ x: number; y: number; header: string | null } | null>(null);
   const dragCleanupRef = useRef<(() => void) | null>(null);
   const [moveDrop, setMoveDrop] = useState<MoveDrop | null>(null);
-  const [editingCell, setEditingCell] = useState<(Pos & { value: string }) | null>(null);
+  const draft = useAppStore((s) => s.tableDraft);
+  const editingCell = draft && draft.shapeId === shape.id ? draft : null;
+  const suggest = useFormulaSuggest(editingCell?.value ?? null, editingCell?.caret ?? 0, editingCell?.from === "cell");
   // Set while Escape or a commit key is closing the input, so its blur doesn't commit again.
   const closingInputRef = useRef(false);
 
@@ -111,10 +115,38 @@ export function TableShapeComponent({ shape }: { shape: TableShape }) {
     toggleLine,
   } = sel;
 
+  function setDraft(next: Omit<TableDraft, "shapeId"> | null) {
+    const state = useAppStore.getState();
+    if (next) state.setTableDraft({ shapeId: shape.id, ...next });
+    else if (state.tableDraft?.shapeId === shape.id) state.setTableDraft(null);
+  }
+
+  function patchDraft(patch: Partial<TableDraft>) {
+    const current = useAppStore.getState().tableDraft;
+    if (current?.shapeId !== shape.id) return;
+    if ((Object.keys(patch) as (keyof TableDraft)[]).every((k) => current[k] === patch[k])) return;
+    useAppStore.getState().setTableDraft({ ...current, ...patch });
+  }
+
+  // The input the draft is being typed in: the cell's own, or the ribbon's formula bar.
+  function draftInput() {
+    const from = useAppStore.getState().tableDraft?.from;
+    return from === "bar" ? document.querySelector<HTMLInputElement>("[data-formula-bar-input]") : inputRef.current;
+  }
+
+  function focusDraftInput(caret: number) {
+    requestAnimationFrame(() => {
+      const input = draftInput();
+      if (!input) return;
+      input.focus();
+      input.setSelectionRange(caret, caret);
+    });
+  }
+
   const hasInput = editingCell !== null;
   useEffect(() => {
     if (!isEditing) {
-      setEditingCell(null);
+      setDraft(null);
       setMenu(null);
       return;
     }
@@ -132,7 +164,7 @@ export function TableShapeComponent({ shape }: { shape: TableShape }) {
   }, [isEditing, hasInput]);
 
   useEffect(() => {
-    if (!editingCell) return;
+    if (!editingCell || editingCell.from === "bar") return;
     const input = inputRef.current;
     if (!input) return;
     input.focus();
@@ -152,14 +184,15 @@ export function TableShapeComponent({ shape }: { shape: TableShape }) {
   function startEdit(pos: Pos, initial?: string) {
     closingInputRef.current = false;
     select(pos);
-    setEditingCell({ ...pos, value: initial ?? cells[cellKey(pos.col, pos.row)] ?? "" });
+    const value = initial ?? cells[cellKey(pos.col, pos.row)] ?? "";
+    setDraft({ ...pos, value, caret: value.length, from: "cell", pointed: null });
   }
 
   function finishEdit(move: Pos | null, save: boolean) {
     if (!editingCell || closingInputRef.current) return;
     closingInputRef.current = true;
     if (save) setCellValue(editor, shape.id, editingCell, editingCell.value);
-    setEditingCell(null);
+    setDraft(null);
     if (move) select(move);
     gridRef.current?.focus();
   }
@@ -282,6 +315,38 @@ export function TableShapeComponent({ shape }: { shape: TableShape }) {
     });
   }
 
+  // While a formula is being composed, a click or drag on cells types their reference instead of
+  // selecting. Returns true when the press was used up that way.
+  function pointAt(e: React.PointerEvent<HTMLElement>, cell: HTMLElement | null, header: HTMLElement | null) {
+    const current = useAppStore.getState().tableDraft;
+    if (e.button !== 0 || !current || current.shapeId !== shape.id || !gridRef.current) return false;
+    if ((e.target as HTMLElement).closest("input")) return false;
+    // The draft's caret can lag the input: selection events arrive late, and a suggestion pick
+    // only fixes the caret on the next frame. The input itself is the truth once it shows the draft.
+    const live = draftInput();
+    const caret = live && live.value === current.value ? (live.selectionStart ?? current.caret) : current.caret;
+    if (!canPointAt(current.value, caret, current.pointed)) return false;
+    patchDraft({ caret });
+    e.preventDefault();
+    if (!cell) return !!header;
+    setPointing(true);
+    const from = { col: Number(cell.dataset.col), row: Number(cell.dataset.row) };
+    const point = (to: Pos) => {
+      const latestDraft = useAppStore.getState().tableDraft;
+      if (!latestDraft || latestDraft.shapeId !== shape.id) return;
+      const next = insertRef(latestDraft.value, latestDraft.caret, refLabel(from, to), latestDraft.pointed);
+      patchDraft({ value: next.text, caret: next.caret, pointed: next.span });
+      focusDraftInput(next.caret);
+    };
+    point(from);
+    dragCleanupRef.current?.();
+    dragCleanupRef.current = startDragSelect(from, gridRef.current, point, () => {
+      dragCleanupRef.current = null;
+      setPointing(false);
+    });
+    return true;
+  }
+
   // Stopping the capture-phase event keeps it from tldraw but also from descendants'
   // React handlers, so cell, header and resize clicks are resolved here from the target.
   function onGridPointerDown(e: React.PointerEvent<HTMLElement>) {
@@ -303,6 +368,7 @@ export function TableShapeComponent({ shape }: { shape: TableShape }) {
         return;
       }
     }
+    if (pointAt(e, cell, header)) return;
     if (header) {
       const kind = header.dataset.header;
       const index = Number(header.dataset.index);
@@ -366,7 +432,13 @@ export function TableShapeComponent({ shape }: { shape: TableShape }) {
 
   function onInputKeyDown(e: ReactKeyboardEvent<HTMLInputElement>) {
     if (!editingCell) return;
-    if (e.key === "Enter") {
+    if (suggest.found && (e.key === "ArrowDown" || e.key === "ArrowUp")) {
+      e.preventDefault();
+      suggest.move(e.key === "ArrowDown" ? 1 : -1);
+    } else if (e.key === "Tab" && suggest.found) {
+      e.preventDefault();
+      pickSuggestion();
+    } else if (e.key === "Enter") {
       e.preventDefault();
       finishEdit(step(editingCell, 0, 1), true);
     } else if (e.key === "Tab") {
@@ -380,9 +452,17 @@ export function TableShapeComponent({ shape }: { shape: TableShape }) {
       const cycled = cycleRefAt(input.value, input.selectionStart ?? input.value.length);
       e.preventDefault();
       if (!cycled) return;
-      setEditingCell({ ...editingCell, value: cycled.text });
+      patchDraft({ value: cycled.text, caret: cycled.caret, pointed: null });
       requestAnimationFrame(() => input.setSelectionRange(cycled.caret, cycled.caret));
     }
+  }
+
+  function pickSuggestion(name?: string) {
+    if (!editingCell) return;
+    const next = suggest.apply(editingCell.value, name);
+    if (!next) return;
+    patchDraft({ value: next.text, caret: next.caret, pointed: null });
+    focusDraftInput(next.caret);
   }
 
   function onGridKeyDown(e: ReactKeyboardEvent<HTMLDivElement>) {
@@ -425,16 +505,24 @@ export function TableShapeComponent({ shape }: { shape: TableShape }) {
   }
 
   // The cells get these through refs so they stay stable and memoized cells skip re-rendering.
-  const latest = useRef({ startEdit, onInputKeyDown, finishEdit });
+  const latest = useRef({ startEdit, onInputKeyDown, finishEdit, patchDraft });
   useLayoutEffect(() => {
-    latest.current = { startEdit, onInputKeyDown, finishEdit };
+    latest.current = { startEdit, onInputKeyDown, finishEdit, patchDraft };
   });
   const cellHandlers = useMemo(
     () => ({
       onStartEdit: (col: number, row: number) => latest.current.startEdit({ col, row }),
-      onEditChange: (value: string) => setEditingCell((c) => c && { ...c, value }),
+      onEditChange: (value: string, caret: number) => latest.current.patchDraft({ value, caret, pointed: null }),
+      // Pointing moves the caret itself; its own value update must not be read back as the caret.
+      onEditSelect: (caret: number) => {
+        if (!isPointing()) latest.current.patchDraft({ caret });
+      },
       onEditKeyDown: (e: ReactKeyboardEvent<HTMLInputElement>) => latest.current.onInputKeyDown(e),
-      onEditBlur: () => latest.current.finishEdit(null, true),
+      onEditBlur: (e: React.FocusEvent<HTMLInputElement>) => {
+        // Pointing at cells and clicking the formula bar keep the edit going.
+        if (isPointing() || (e.relatedTarget as HTMLElement | null)?.closest?.("[data-formula-bar]")) return;
+        latest.current.finishEdit(null, true);
+      },
     }),
     [],
   );
@@ -603,6 +691,9 @@ export function TableShapeComponent({ shape }: { shape: TableShape }) {
           if (isEditing && !passesToTldraw) e.stopPropagation();
         }}
         onKeyUp={isEditing ? (e) => e.stopPropagation() : undefined}
+        onMouseDownCapture={(e) => {
+          if (isPointing()) e.preventDefault();
+        }}
         onCopy={(e) => copyRange(e, false)}
         onCut={(e) => copyRange(e, true)}
         onPaste={pasteEvent}
@@ -690,6 +781,12 @@ export function TableShapeComponent({ shape }: { shape: TableShape }) {
         cols={cols}
         rows={rows}
         onAdd={(axis) => insertLineAction(editor, shape.id, axis, "end")}
+      />
+      <FormulaSuggestions
+        found={suggest.found}
+        active={suggest.active}
+        anchor={editingCell?.from === "cell" ? inputRef.current : null}
+        onPick={pickSuggestion}
       />
       {menu && <TableContextMenu position={menu} items={menuItems} onClose={closeMenu} onRun={runMenuItem} />}
     </HTMLContainer>

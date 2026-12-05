@@ -38,9 +38,10 @@ type TableGridProps = {
   onPointerDownCapture: (e: React.PointerEvent<HTMLElement>) => void;
   onTouchEndCapture: TouchEventHandler<HTMLElement> | undefined;
   onStartEdit: (col: number, row: number) => void;
-  onEditChange: (value: string) => void;
+  onEditChange: (value: string, caret: number) => void;
+  onEditSelect: (caret: number) => void;
   onEditKeyDown: (e: ReactKeyboardEvent<HTMLInputElement>) => void;
-  onEditBlur: () => void;
+  onEditBlur: (e: React.FocusEvent<HTMLInputElement>) => void;
 };
 
 // Headers and cells. The wrapper is display:contents so they stay direct children of the CSS grid.
@@ -61,6 +62,7 @@ export function TableGrid({
   onTouchEndCapture,
   onStartEdit,
   onEditChange,
+  onEditSelect,
   onEditKeyDown,
   onEditBlur,
 }: TableGridProps) {
@@ -144,6 +146,7 @@ export function TableGrid({
                 inputRef={inputRef}
                 onStartEdit={onStartEdit}
                 onEditChange={onEditChange}
+                onEditSelect={onEditSelect}
                 onEditKeyDown={onEditKeyDown}
                 onEditBlur={onEditBlur}
               />

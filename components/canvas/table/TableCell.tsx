@@ -39,9 +39,10 @@ type TableCellProps = {
   editValue: string | null;
   inputRef: Ref<HTMLInputElement>;
   onStartEdit: (col: number, row: number) => void;
-  onEditChange: (value: string) => void;
+  onEditChange: (value: string, caret: number) => void;
+  onEditSelect: (caret: number) => void;
   onEditKeyDown: (e: ReactKeyboardEvent<HTMLInputElement>) => void;
-  onEditBlur: () => void;
+  onEditBlur: (e: React.FocusEvent<HTMLInputElement>) => void;
 };
 
 // The handlers are stable, so a cell re-renders only when its own props change.
@@ -66,6 +67,7 @@ export const TableCell = memo(function TableCell({
   inputRef,
   onStartEdit,
   onEditChange,
+  onEditSelect,
   onEditKeyDown,
   onEditBlur,
 }: TableCellProps) {
@@ -121,7 +123,8 @@ export const TableCell = memo(function TableCell({
         <input
           ref={inputRef}
           value={editValue}
-          onChange={(e) => onEditChange(e.target.value)}
+          onChange={(e) => onEditChange(e.target.value, e.target.selectionStart ?? e.target.value.length)}
+          onSelect={(e) => onEditSelect(e.currentTarget.selectionStart ?? e.currentTarget.value.length)}
           onKeyDown={onEditKeyDown}
           onBlur={onEditBlur}
           style={{

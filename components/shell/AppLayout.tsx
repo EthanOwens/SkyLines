@@ -31,7 +31,7 @@ export function AppLayout({ children }: { children: React.ReactNode }) {
       <TopBar />
       <div className="flex flex-1 overflow-hidden">
         <Sidebar user={user} />
-        <div className="flex flex-1 flex-col">
+        <div className="flex min-w-0 flex-1 flex-col">
           <Ribbon />
           <div className="flex-1 overflow-auto">{children}</div>
         </div>

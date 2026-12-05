@@ -1,6 +1,14 @@
 // Run with: node scripts/test-formula.mjs
 import assert from "node:assert/strict";
-import { createCellDisplay, cycleRefAt, rewriteFormulaRefs, shiftFormula,usesVolatileFunctions } from "../lib/tables/formula.ts";
+import { FUNCTION_LIST, createCellDisplay, cycleRefAt, rewriteFormulaRefs, shiftFormula,usesVolatileFunctions } from "../lib/tables/formula.ts";
+import {
+  applySuggestion,
+  canPointAt,
+  insertRef,
+  refLabel,
+  suggestFunctions,
+  summarizeSelection,
+} from "../lib/tables/formulaEdit.ts";
 import { deleteLines, getCellDisplay, insertLines, moveLines, toTsv } from "../lib/tables/grid.ts";
 import { decimalsPatch, formatCellValue } from "../lib/tables/format.ts";
 import { applyBorders, patchStyles, presetColors, presetFor, tableStyleFor } from "../lib/tables/styles.ts";
@@ -481,6 +489,64 @@ assert.equal(sanitizeStyle("x"), undefined);
   assert.deepEqual(rowsOf(deleteLines(grid, "row", 0, 0).conditional), [[0, 1]]);
   assert.deepEqual(rowsOf(moveLines(grid, "row", 0, 0, 2).conditional), [[0, 1]]);
   assert.equal(insertLines({ ...grid, conditional: undefined }, "row", 0, 1).conditional, undefined);
+}
+
+// Formula editing: suggestions, pointing at cells, selection summary.
+{
+  assert.ok(FUNCTION_LIST.length >= 20);
+  assert.ok(FUNCTION_LIST.every((f) => f.signature.startsWith(`${f.name}(`)));
+  const names = (text, caret = text.length) => suggestFunctions(text, caret)?.items.map((i) => i.name);
+  assert.deepEqual(names("=SU"), ["SUM", "SUMIF"]);
+  assert.deepEqual(names("=su"), ["SUM", "SUMIF"]);
+  assert.deepEqual(names("=1+AV"), ["AVERAGE", "AVERAGEIF"]);
+  assert.deepEqual(names("=SUM(A1)+CO"), ["COUNT", "COUNTIF", "CONCAT"]);
+  assert.equal(names("SU"), undefined);
+  assert.equal(names("="), undefined);
+  assert.equal(names("=ZZZ"), undefined);
+  assert.equal(names('="SU'), undefined);
+  assert.equal(names("=A1SU"), undefined);
+  assert.equal(names("=SUM(", 5), undefined);
+  assert.deepEqual(names("=SU+1", 3), ["SUM", "SUMIF"]);
+
+  const found = suggestFunctions("=SU", 3);
+  assert.deepEqual(applySuggestion("=SU", found, "SUM"), { text: "=SUM(", caret: 5 });
+  const mid = suggestFunctions("=SU(A1)", 3);
+  assert.deepEqual(applySuggestion("=SU(A1)", mid, "SUM"), { text: "=SUM(A1)", caret: 5 });
+  assert.deepEqual(applySuggestion("=1+SU", suggestFunctions("=1+SU", 5), "SUMIF"), { text: "=1+SUMIF(", caret: 9 });
+
+  assert.equal(refLabel({ col: 0, row: 0 }, { col: 0, row: 0 }), "A1");
+  assert.equal(refLabel({ col: 0, row: 0 }, { col: 0, row: 2 }), "A1:A3");
+  assert.equal(refLabel({ col: 2, row: 3 }, { col: 0, row: 1 }), "A2:C4");
+
+  assert.equal(canPointAt("=SUM(", 5), true);
+  assert.equal(canPointAt("=", 1), true);
+  assert.equal(canPointAt("=A1+", 4), true);
+  assert.equal(canPointAt("=A1, ", 5), true);
+  assert.equal(canPointAt("=A1", 3), false);
+  assert.equal(canPointAt("A1+", 3), false);
+  assert.equal(canPointAt('="a+', 4), false);
+  assert.equal(canPointAt("=SUM(A1", 7, { start: 5, end: 7 }), true);
+  assert.equal(canPointAt("=SUM(A1", 7, { start: 5, end: 6 }), false);
+
+  const first = insertRef("=SUM()", 5, "A1");
+  assert.deepEqual(first, { text: "=SUM(A1)", caret: 7, span: { start: 5, end: 7 } });
+  const dragged = insertRef(first.text, first.caret, "A1:A3", first.span);
+  assert.deepEqual(dragged, { text: "=SUM(A1:A3)", caret: 10, span: { start: 5, end: 10 } });
+  assert.equal(insertRef("=", 1, "B2").text, "=B2");
+
+  const values = { A1: "1", A2: "2", A3: "3", A4: "x", B1: "=A1+A2" };
+  const shown = (key) => values[key] === "=A1+A2" ? "3" : (values[key] ?? "");
+  assert.deepEqual(summarizeSelection([{ c0: 0, c1: 0, r0: 0, r1: 3 }], shown), { sum: 6, average: 2, count: 4 });
+  assert.equal(summarizeSelection([{ c0: 0, c1: 0, r0: 0, r1: 0 }], shown), null);
+  assert.deepEqual(summarizeSelection([{ c0: 0, c1: 1, r0: 0, r1: 0 }], shown), { sum: 4, average: 2, count: 2 });
+  assert.deepEqual(summarizeSelection([{ c0: 0, c1: 0, r0: 3, r1: 3 }, { c0: 0, c1: 0, r0: 3, r1: 4 }], shown), { sum: 0, average: null, count: 1 });
+  // Overlapping ranges count a cell once.
+  assert.deepEqual(
+    summarizeSelection([{ c0: 0, c1: 0, r0: 0, r1: 1 }, { c0: 0, c1: 0, r0: 1, r1: 2 }], shown),
+    { sum: 6, average: 2, count: 3 },
+  );
+  // A merge is one cell.
+  assert.equal(summarizeSelection([{ c0: 0, c1: 1, r0: 0, r1: 0 }], shown, [{ c0: 0, c1: 1, r0: 0, r1: 0 }]), null);
 }
 
 console.log("formula tests passed");

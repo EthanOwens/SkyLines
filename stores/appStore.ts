@@ -25,6 +25,18 @@ export interface ActiveTable {
   multi: MultiSelection | null;
 }
 
+// The cell text being typed, in the cell's own input or the formula bar. Not saved until committed.
+export interface TableDraft {
+  shapeId: TLShapeId;
+  col: number;
+  row: number;
+  value: string;
+  caret: number;
+  from: "cell" | "bar";
+  // The reference that pointing at cells just inserted, which the next point or drag replaces.
+  pointed: { start: number; end: number } | null;
+}
+
 // Session-only history of note visits, kept separate from browser history so UI
 // interactions like switching ribbon tabs don't count as pages.
 export interface NoteHistoryEntry {
@@ -66,6 +78,7 @@ interface AppState {
   // Set while a table shape is being edited; null otherwise. Only the owning
   // table clears it.
   activeTable: ActiveTable | null;
+  tableDraft: TableDraft | null;
   // A merge waiting for the user to confirm that it will discard cell contents.
   mergeRequest: { shapeId: TLShapeId; range: Range } | null;
 
@@ -123,6 +136,7 @@ interface AppState {
   requestLinkDialog: () => void;
   setActiveCanvasEditor: (editor: TldrawEditor | null) => void;
   setActiveTable: (table: ActiveTable | null) => void;
+  setTableDraft: (draft: TableDraft | null) => void;
   setMergeRequest: (request: AppState["mergeRequest"]) => void;
   setPendingEditClickPoint: (point: AppState["pendingEditClickPoint"]) => void;
   setIsHistoryNavigation: (value: boolean) => void;
@@ -158,6 +172,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   linkDialogRequest: 0,
   activeCanvasEditor: null,
   activeTable: null,
+  tableDraft: null,
   mergeRequest: null,
   pendingEditClickPoint: null,
   noteHistory: [],
@@ -209,6 +224,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   requestLinkDialog: () => set((s) => ({ linkDialogRequest: s.linkDialogRequest + 1 })),
   setActiveCanvasEditor: (activeCanvasEditor) => set({ activeCanvasEditor }),
   setActiveTable: (activeTable) => set({ activeTable }),
+  setTableDraft: (tableDraft) => set({ tableDraft }),
   setMergeRequest: (mergeRequest) => set({ mergeRequest }),
   setPendingEditClickPoint: (pendingEditClickPoint) => set({ pendingEditClickPoint }),
   setIsHistoryNavigation: (value) => set({ isHistoryNavigation: value }),

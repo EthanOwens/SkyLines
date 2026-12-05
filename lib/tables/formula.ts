@@ -636,6 +636,38 @@ const FUNCTIONS = new Map<string, FormulaFunction>([
   ],
 ]);
 
+const SIGNATURES: Record<string, string> = {
+  SUM: "SUM(number1, [number2, ...])",
+  AVERAGE: "AVERAGE(number1, [number2, ...])",
+  MIN: "MIN(number1, [number2, ...])",
+  MAX: "MAX(number1, [number2, ...])",
+  COUNT: "COUNT(value1, [value2, ...])",
+  IF: "IF(condition, if_true, [if_false])",
+  IFERROR: "IFERROR(value, value_if_error)",
+  AND: "AND(logical1, [logical2, ...])",
+  OR: "OR(logical1, [logical2, ...])",
+  NOT: "NOT(logical)",
+  ABS: "ABS(number)",
+  ROUND: "ROUND(number, [digits])",
+  SUMIF: "SUMIF(range, criteria, [sum_range])",
+  COUNTIF: "COUNTIF(range, criteria)",
+  AVERAGEIF: "AVERAGEIF(range, criteria, [average_range])",
+  VLOOKUP: "VLOOKUP(key, range, index, [approximate])",
+  XLOOKUP: "XLOOKUP(key, lookup_range, result_range, [if_not_found])",
+  CONCAT: "CONCAT(text1, [text2, ...])",
+  LEN: "LEN(text)",
+  UPPER: "UPPER(text)",
+  LOWER: "LOWER(text)",
+  TODAY: "TODAY()",
+  NOW: "NOW()",
+};
+
+// Every registered function with its one-line signature, for the formula editor's suggestions.
+export const FUNCTION_LIST: { name: string; signature: string }[] = [...FUNCTIONS.keys()].map((name) => ({
+  name,
+  signature: SIGNATURES[name] ?? `${name}(...)`,
+}));
+
 // Returns a function that displays a cell: formulas evaluated, other text as typed.
 // Results are cached per call, so build one per render.
 export function createCellDisplay(cells: CellMap, cols: number, rows: number) {

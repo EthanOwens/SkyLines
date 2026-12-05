@@ -29,6 +29,7 @@ import { HexColorInput, HexColorPicker } from "react-colorful";
 import type { TableShape } from "@/components/canvas/TableShape";
 import { Button } from "@/components/ui/button";
 import { ConditionalFormattingDialog } from "./ConditionalFormattingDialog";
+import { FormulaBar } from "./FormulaBar";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -55,9 +56,10 @@ import {
   toggleWrap,
   unmergeSelection,
 } from "@/lib/tables/actions";
-import { cellKey } from "@/lib/tables/formula";
-import { NUMBER_FORMATS } from "@/lib/tables/format";
-import { MAX_COLUMNS, MAX_ROWS } from "@/lib/tables/grid";
+import { cellKey, formatNumber } from "@/lib/tables/formula";
+import { NUMBER_FORMATS, formatCellValue } from "@/lib/tables/format";
+import { summarizeSelection } from "@/lib/tables/formulaEdit";
+import { MAX_COLUMNS, MAX_ROWS, getCellDisplay } from "@/lib/tables/grid";
 import { mergeTarget, removeMergesIn, type Merge } from "@/lib/tables/merges";
 import {
   DEFAULT_FONT_SIZE,
@@ -484,12 +486,29 @@ export function TableTab({ editor }: { editor: Editor }) {
       [editor, shapeId],
     ) ?? [];
 
+  const cells = useValue(
+    "table tab: cells",
+    () => (shapeId ? editor.getShape<TableShape>(shapeId)?.props.cells : undefined),
+    [editor, shapeId],
+  );
+
   const sel = shapeId ? selectionFor(editor, shapeId) : null;
   if (!shapeId || !sel) {
     return <div className="flex items-center text-muted-foreground">No table selected.</div>;
   }
   const rowCount = selectedIndices(sel.ranges, "row").length;
   const colCount = selectedIndices(sel.ranges, "col").length;
+
+  const anchorStyle = styles?.[cellKey(sel.anchor.col, sel.anchor.row)];
+  const summary =
+    cells && sel.ranges.some((r) => r.c0 !== r.c1 || r.r0 !== r.r1 || sel.ranges.length > 1)
+      ? summarizeSelection(sel.ranges, getCellDisplay(cells, cols, rows), merges)
+      : null;
+  const summaryText = summary && [
+    ["sum", "Sum", formatCellValue(formatNumber(summary.sum), anchorStyle)],
+    ["average", "Average", summary.average === null ? "" : formatCellValue(formatNumber(summary.average), anchorStyle)],
+    ["count", "Count", String(summary.count)],
+  ];
 
   const act = (run: () => void) => () => {
     run();
@@ -498,6 +517,10 @@ export function TableTab({ editor }: { editor: Editor }) {
 
   return (
     <div className="flex items-stretch overflow-x-auto">
+      <Group label="Formulas">
+        <FormulaBar editor={editor} shapeId={shapeId} anchor={sel.anchor} />
+      </Group>
+      <GroupDivider />
       <FormatGroup
         editor={editor}
         shapeId={shapeId}
@@ -517,8 +540,6 @@ export function TableTab({ editor }: { editor: Editor }) {
       <Group label="Cell type" />
       <GroupDivider />
       <Group label="Data" />
-      <GroupDivider />
-      <Group label="Formulas" />
       <GroupDivider />
       <Group label="Table">
         <LineDropdown
@@ -602,6 +623,18 @@ export function TableTab({ editor }: { editor: Editor }) {
           <TooltipContent>Clear cells</TooltipContent>
         </Tooltip>
       </Group>
+      {summaryText && (
+        <div
+          data-table-summary=""
+          className="sticky right-0 ml-auto flex shrink-0 items-center gap-3 self-center bg-background pl-3 text-xs text-muted-foreground"
+        >
+          {summaryText.map(([id, label, value]) => (
+            <span key={id}>
+              {label}: <span data-table-summary-value={id} className="font-medium text-foreground">{value}</span>
+            </span>
+          ))}
+        </div>
+      )}
     </div>
   );
 }

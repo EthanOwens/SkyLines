@@ -395,7 +395,7 @@ Test steps:
 
 ### T16 Formula bar and selection summary
 
-Status: todo
+Status: done
 Depends on: T11, T6
 Tester: yes, the formula bar and summary text are observable; real typing focus may be partly manual
 
@@ -632,3 +632,4 @@ Test steps:
 - [x] T13 Fixed references and formulas that shift when copied
 - [x] T14 Copy and paste with formatting
 - [x] T15 Conditional formatting
+- [x] T16 Formula bar and selection summary
