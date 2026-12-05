@@ -1,7 +1,7 @@
 import { memo, type KeyboardEvent as ReactKeyboardEvent, type Ref } from "react";
 import { cellKey } from "@/lib/tables/formula";
 import type { RuleStyle } from "@/lib/tables/conditional";
-import { cssColor, type BorderStyle, type CellStyle } from "@/lib/tables/styles";
+import { cssColor, type BorderStyle, type CellStyle, type CellType } from "@/lib/tables/styles";
 
 const H_ALIGN = { left: "flex-start", center: "center", right: "flex-end" } as const;
 const V_ALIGN = { top: "flex-start", middle: "center", bottom: "flex-end" } as const;
@@ -17,6 +17,9 @@ type TableCellProps = {
   col: number;
   row: number;
   display: string;
+  cellType: CellType;
+  // Only read by checkbox cells.
+  checked: boolean;
   cellStyle: CellStyle | undefined;
   // From the table style; the cell's own fill and bold take precedence.
   tableFill: string | undefined;
@@ -50,6 +53,8 @@ export const TableCell = memo(function TableCell({
   col,
   row,
   display,
+  cellType,
+  checked,
   cellStyle,
   tableFill,
   tableBold,
@@ -75,7 +80,8 @@ export const TableCell = memo(function TableCell({
   const fill = ownFill ? cssColor(ownFill) : tableFill;
   const textColor = ruleStyle?.color ?? cellStyle?.color;
   const wrap = !!cellStyle?.wrap;
-  const hAlign = cellStyle?.hAlign ?? "left";
+  const isCheckbox = cellType === "checkbox";
+  const hAlign = cellStyle?.hAlign ?? (isCheckbox ? "center" : "left");
   const merged = spanCols > 1 || spanRows > 1;
   const rangeTint = "color-mix(in srgb, var(--ring) 18%, transparent)";
   return (
@@ -88,7 +94,7 @@ export const TableCell = memo(function TableCell({
       data-border-right={borderRight}
       data-border-bottom={borderBottom}
       data-border-left={borderLeft}
-      onDoubleClick={() => onStartEdit(col, row)}
+      onDoubleClick={isCheckbox ? undefined : () => onStartEdit(col, row)}
       style={{
         position: "relative",
         // Explicit placement, offset by the header track; other cells auto-place around it.
@@ -122,6 +128,8 @@ export const TableCell = memo(function TableCell({
       {editValue !== null ? (
         <input
           ref={inputRef}
+          type={cellType === "date" ? "date" : "text"}
+          data-cell-input={cellType}
           value={editValue}
           onChange={(e) => onEditChange(e.target.value, e.target.selectionStart ?? e.target.value.length)}
           onSelect={(e) => onEditSelect(e.currentTarget.selectionStart ?? e.currentTarget.value.length)}
@@ -140,6 +148,15 @@ export const TableCell = memo(function TableCell({
             textAlign: hAlign,
             font: "inherit",
           }}
+        />
+      ) : isCheckbox ? (
+        <input
+          type="checkbox"
+          data-checkbox=""
+          checked={checked}
+          readOnly
+          tabIndex={-1}
+          style={{ width: 14, height: 14, margin: 0, accentColor: "var(--primary)", cursor: "pointer" }}
         />
       ) : spill > 0 ? (
         <span

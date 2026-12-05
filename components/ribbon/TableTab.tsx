@@ -48,6 +48,7 @@ import {
   selectedIndices,
   selectionFor,
   setBorders,
+  setCellType,
   setNumberFormat,
   setTableStyle,
   stepDecimals,
@@ -56,6 +57,7 @@ import {
   toggleWrap,
   unmergeSelection,
 } from "@/lib/tables/actions";
+import { CELL_TYPES, resolveCellType } from "@/lib/tables/cellType";
 import { cellKey, formatNumber } from "@/lib/tables/formula";
 import { NUMBER_FORMATS, formatCellValue } from "@/lib/tables/format";
 import { summarizeSelection } from "@/lib/tables/formulaEdit";
@@ -69,6 +71,7 @@ import {
   presetColors,
   presetFor,
   type CellStyle,
+  type CellType,
   type TableSettings,
 } from "@/lib/tables/styles";
 import { useAppStore } from "@/stores/appStore";
@@ -269,6 +272,7 @@ function FormatGroup({
   editor,
   shapeId,
   style,
+  cellType,
   canMerge,
   canUnmerge,
   act,
@@ -277,6 +281,7 @@ function FormatGroup({
   editor: Editor;
   shapeId: TLShapeId;
   style: CellStyle;
+  cellType: CellType;
   canMerge: boolean;
   canUnmerge: boolean;
   act: (run: () => void) => () => void;
@@ -358,7 +363,7 @@ function FormatGroup({
       <select
         aria-label="Number format"
         data-table-format="numFmt"
-        value={style.numFmt ?? "general"}
+        value={style.numFmt ?? (cellType === "date" ? "date-long" : "general")}
         onChange={(e) => act(() => setNumberFormat(editor, shapeId, e.target.value))()}
         className="h-7 rounded-md border border-input bg-transparent px-1 text-xs"
       >
@@ -500,6 +505,13 @@ export function TableTab({ editor }: { editor: Editor }) {
   const colCount = selectedIndices(sel.ranges, "col").length;
 
   const anchorStyle = styles?.[cellKey(sel.anchor.col, sel.anchor.row)];
+  const anchorType = resolveCellType(
+    anchorStyle,
+    tableSettings.columnTypes,
+    tableSettings.headerRow,
+    sel.anchor.col,
+    sel.anchor.row,
+  );
   const summary =
     cells && sel.ranges.some((r) => r.c0 !== r.c1 || r.r0 !== r.r1 || sel.ranges.length > 1)
       ? summarizeSelection(sel.ranges, getCellDisplay(cells, cols, rows), merges)
@@ -525,6 +537,7 @@ export function TableTab({ editor }: { editor: Editor }) {
         editor={editor}
         shapeId={shapeId}
         style={styles?.[cellKey(sel.anchor.col, sel.anchor.row)] ?? {}}
+        cellType={anchorType}
         canMerge={mergeTarget(merges, sel.range) !== null}
         canUnmerge={removeMergesIn(merges, sel.ranges).length !== merges.length}
         act={act}
@@ -537,7 +550,21 @@ export function TableTab({ editor }: { editor: Editor }) {
         onOpenChange={setConditionalOpen}
       />
       <GroupDivider />
-      <Group label="Cell type" />
+      <Group label="Cell type">
+        <select
+          aria-label="Cell type"
+          data-table-format="cellType"
+          value={anchorType}
+          onChange={(e) => act(() => setCellType(editor, shapeId, e.target.value as CellType))()}
+          className="h-7 rounded-md border border-input bg-transparent px-1 text-xs"
+        >
+          {CELL_TYPES.map((t) => (
+            <option key={t.id} value={t.id} disabled={t.id === "dropdown"}>
+              {t.label}
+            </option>
+          ))}
+        </select>
+      </Group>
       <GroupDivider />
       <Group label="Data" />
       <GroupDivider />

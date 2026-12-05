@@ -418,7 +418,7 @@ Test steps:
 
 ### T17 Checkbox and date cells
 
-Status: todo
+Status: done
 Depends on: T8, T11
 Tester: yes, cell values and rendering are observable; the native date picker is manual
 
@@ -633,3 +633,4 @@ Test steps:
 - [x] T14 Copy and paste with formatting
 - [x] T15 Conditional formatting
 - [x] T16 Formula bar and selection summary
+- [x] T17 Checkbox and date cells

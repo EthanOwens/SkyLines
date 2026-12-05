@@ -13,9 +13,10 @@ import { HTMLContainer, stopEventPropagation, useEditor as useTldrawEditor, useI
 import { useAppStore, type TableDraft } from "@/stores/appStore";
 import { copyFor, rememberCopy } from "@/lib/tables/clipSource";
 import { blockFromTsv, buildCopyHtml, parseClipboardHtml, type ClipBlock } from "@/lib/tables/clipboard";
+import { CELL_TYPES, cellDisplay, resolveCellType } from "@/lib/tables/cellType";
 import { cellKey, cycleRefAt, usesVolatileFunctions } from "@/lib/tables/formula";
 import { canPointAt, insertRef, isPointing, refLabel, setPointing } from "@/lib/tables/formulaEdit";
-import { NUMBER_FORMATS, formatCellValue } from "@/lib/tables/format";
+import { NUMBER_FORMATS } from "@/lib/tables/format";
 import {
   MAX_COLUMNS,
   MAX_ROWS,
@@ -38,16 +39,18 @@ import {
   mergeSelection,
   pasteBlock as pasteClip,
   setBorders,
+  setCellType,
   setCellValue,
   setNumberFormat,
   stepDecimals,
+  toggleCheckboxes,
   toggleStyle,
   toggleWrap,
   unmergeSelection,
 } from "@/lib/tables/actions";
 import { mergeAt, mergeTarget, removeMergesIn, type Merge } from "@/lib/tables/merges";
 import { NOTE_COLOR_SLOTS, getNotePaletteSize, noteColorVar } from "@/lib/colors/noteColors";
-import type { CellColor, CellStyle } from "@/lib/tables/styles";
+import type { CellColor, CellStyle, CellType } from "@/lib/tables/styles";
 import { suppressReenterEditAfterEndingSession } from "../RichTextTool";
 import type { TableShape } from "../TableShape";
 import { AddLineButtons } from "./AddLineButtons";
@@ -168,7 +171,8 @@ export function TableShapeComponent({ shape }: { shape: TableShape }) {
     const input = inputRef.current;
     if (!input) return;
     input.focus();
-    input.setSelectionRange(input.value.length, input.value.length);
+    // Date inputs have no text selection.
+    if (input.type === "text") input.setSelectionRange(input.value.length, input.value.length);
     // Only when an edit starts.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [editingCell?.col, editingCell?.row]);
@@ -181,10 +185,26 @@ export function TableShapeComponent({ shape }: { shape: TableShape }) {
     return clamp({ col, row });
   }
 
+  function typeAt(pos: Pos): CellType {
+    const { settings } = shape.props;
+    return resolveCellType(styles[cellKey(pos.col, pos.row)], settings.columnTypes, settings.headerRow, pos.col, pos.row);
+  }
+
+  // Toggles the checkbox cells in `targets`, to the opposite of the first one's state.
+  function toggleCheckboxCells(targets: Pos[]) {
+    const boxes = targets.filter((p) => typeAt(p) === "checkbox");
+    if (!boxes.length) return false;
+    const keys = boxes.map((p) => cellKey(p.col, p.row));
+    toggleCheckboxes(editor, shape.id, keys, displayCell(keys[0]));
+    return true;
+  }
+
   function startEdit(pos: Pos, initial?: string) {
+    const type = typeAt(pos);
+    if (type === "checkbox") return;
     closingInputRef.current = false;
     select(pos);
-    const value = initial ?? cells[cellKey(pos.col, pos.row)] ?? "";
+    const value = (type === "date" ? undefined : initial) ?? cells[cellKey(pos.col, pos.row)] ?? "";
     setDraft({ ...pos, value, caret: value.length, from: "cell", pointed: null });
   }
 
@@ -226,7 +246,7 @@ export function TableShapeComponent({ shape }: { shape: TableShape }) {
       colIdx.map((c) => {
         const key = cellKey(c, r);
         const raw = merges.length && mergeAt(merges, c, r) && !isMergeOrigin(c, r) ? "" : (cells[key] ?? "");
-        const display = raw === "" ? "" : formatCellValue(displayCell(key), styles[key]);
+        const display = raw === "" ? "" : cellDisplay(raw, displayCell(key), styles[key], typeAt({ col: c, row: r }));
         if (display) shown[key] = display;
         return { raw, style: styles[key], display };
       }),
@@ -415,8 +435,18 @@ export function TableShapeComponent({ shape }: { shape: TableShape }) {
       gridRef.current?.focus();
       return;
     }
-    if (!cell || target.closest("input")) return;
+    if (!cell) return;
     const pos = { col: Number(cell.dataset.col), row: Number(cell.dataset.row) };
+    if (target.closest("[data-checkbox]")) {
+      if (e.button === 0 && !e.shiftKey) {
+        select(pos);
+        gridRef.current?.focus();
+        toggleCheckboxCells([pos]);
+        return;
+      }
+    } else if (target.closest("input")) {
+      return;
+    }
     if (e.button === 2 && inSelection(pos)) return;
     select(pos, e.button === 0 && e.shiftKey);
     gridRef.current?.focus();
@@ -496,6 +526,11 @@ export function TableShapeComponent({ shape }: { shape: TableShape }) {
       select(step(selected, e.shiftKey ? -1 : 1, 0));
     } else if (e.key === "Delete" || e.key === "Backspace") {
       clearRanges(editor, shape.id, allRanges);
+    } else if (e.key === " " && typeAt(selected) === "checkbox") {
+      const targets = allRanges.flatMap((r) =>
+        span(r.r0, r.r1).flatMap((row) => span(r.c0, r.c1).map((col) => ({ col, row }))),
+      );
+      toggleCheckboxCells(targets.length > 500 ? [selected] : targets);
     } else if (e.key.length === 1) {
       startEdit(selected, e.key);
     } else {
@@ -540,6 +575,16 @@ export function TableShapeComponent({ shape }: { shape: TableShape }) {
   const headerKind = menu?.header;
   const showRows = headerKind !== "col";
   const showCols = headerKind !== "row";
+  const anchorType = typeAt(selected);
+  const cellTypeMenu: TableMenuItem = {
+    label: "Cell type",
+    children: CELL_TYPES.map((t) => ({
+      label: t.label,
+      checked: anchorType === t.id,
+      disabled: t.id === "dropdown",
+      run: () => setCellType(editor, shape.id, t.id),
+    })),
+  };
   const lineMenu = [
     {
       label: "Insert",
@@ -598,6 +643,7 @@ export function TableShapeComponent({ shape }: { shape: TableShape }) {
       ],
     },
     { label: "Clear", run: () => clearRanges(editor, shape.id, allRanges) },
+    cellTypeMenu,
   ];
   const anchor = anchorStyle(editor, shape.id);
   const colorItems = (field: "fill" | "color"): TableMenuItem[] => [
@@ -749,6 +795,7 @@ export function TableShapeComponent({ shape }: { shape: TableShape }) {
           rowHeights={rowHeights}
           isEditing={isEditing}
           displayCell={displayCell}
+          cells={cells}
           rules={rules}
           styles={styles}
           settings={shape.props.settings}

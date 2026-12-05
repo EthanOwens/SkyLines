@@ -4,6 +4,7 @@
 import type { Editor, TLShapeId } from "@tldraw/tldraw";
 import type { TableShape } from "@/components/canvas/TableShape";
 import { useAppStore } from "@/stores/appStore";
+import { applyCellType, toggledCheckbox, type ColumnTypes } from "./cellType.ts";
 import { pasteOffset, type ClipBlock } from "./clipboard.ts";
 import { cleanRules, parseRules, type ConditionalRule } from "./conditional.ts";
 import { cellKey, shiftFormula } from "./formula.ts";
@@ -23,18 +24,26 @@ import {
 } from "./grid.ts";
 import { decimalsPatch } from "./format.ts";
 import { addMerge, expandToMerges, hasHiddenContent, mergeAt, mergeTarget, removeMergesIn, type Merge } from "./merges.ts";
-import { applyBorders, patchStyles, type BorderMode, type CellStyle, type StylePatch, type TableSettings } from "./styles.ts";
+import { applyBorders, patchStyles, type BorderMode, type CellStyle, type CellType, type StylePatch, type TableSettings } from "./styles.ts";
 
 // The grid helpers track merges and conditional rules next to the sizes and cells; they live in settings.
 export function gridOf(props: TableShape["props"]): Grid {
-  return { ...props, merges: props.settings.merges ?? [], conditional: parseRules(props.settings.conditional) };
+  return {
+    ...props,
+    merges: props.settings.merges ?? [],
+    conditional: parseRules(props.settings.conditional),
+    columnTypes: props.settings.columnTypes ?? {},
+  };
 }
 
-function settingsWith(settings: TableShape["props"]["settings"], patch: { merges?: Merge[]; conditional?: ConditionalRule[] }) {
+function settingsWith(
+  settings: TableShape["props"]["settings"],
+  patch: { merges?: Merge[]; conditional?: ConditionalRule[]; columnTypes?: ColumnTypes },
+) {
   const next: Record<string, unknown> = { ...settings };
   for (const [key, value] of Object.entries(patch)) {
     if (value === undefined) continue;
-    if (value.length) next[key] = value;
+    if (Array.isArray(value) ? value.length : Object.keys(value).length) next[key] = value;
     else delete next[key];
   }
   return next as TableShape["props"]["settings"];
@@ -45,13 +54,13 @@ function settingsWithMerges(settings: TableShape["props"]["settings"], merges: M
 }
 
 export function applyGrid(editor: Editor, shapeId: TLShapeId, next: GridWithSize, label: string) {
-  const { merges, conditional, ...props } = next;
+  const { merges, conditional, columnTypes, ...props } = next;
   const latest = editor.getShape<TableShape>(shapeId);
   editor.markHistoryStoppingPoint(label);
   editor.updateShape<TableShape>({
     id: shapeId,
     type: "table",
-    props: latest ? { ...props, settings: settingsWith(latest.props.settings, { merges, conditional }) } : props,
+    props: latest ? { ...props, settings: settingsWith(latest.props.settings, { merges, conditional, columnTypes }) } : props,
   });
 }
 
@@ -278,6 +287,32 @@ export function toggleStyle(editor: Editor, shapeId: TLShapeId, field: "bold" | 
 
 export function toggleWrap(editor: Editor, shapeId: TLShapeId) {
   applyStyle(editor, shapeId, { wrap: anchorStyle(editor, shapeId).wrap ? undefined : true });
+}
+
+// Gives the selection a cell type; whole-column selections set the column's type. One undo step.
+export function setCellType(editor: Editor, shapeId: TLShapeId, type: CellType) {
+  const sel = selectionFor(editor, shapeId);
+  const latest = editor.getShape<TableShape>(shapeId);
+  if (!sel || !latest) return;
+  const { settings } = latest.props;
+  const next = applyCellType(latest.props.styles, settings.columnTypes, sel.ranges, type, sel.rows, settings.headerRow);
+  editor.markHistoryStoppingPoint("table cell type");
+  editor.updateShape<TableShape>({
+    id: shapeId,
+    type: "table",
+    props: { styles: next.styles, settings: settingsWith(settings, { columnTypes: next.columnTypes }) },
+  });
+}
+
+// Sets every given cell to the opposite of `from`'s displayed state. One undo step.
+export function toggleCheckboxes(editor: Editor, shapeId: TLShapeId, keys: string[], fromDisplay: string) {
+  const latest = editor.getShape<TableShape>(shapeId);
+  if (!latest || !keys.length) return;
+  const value = toggledCheckbox(fromDisplay);
+  const cells = { ...latest.props.cells };
+  for (const key of keys) cells[key] = value;
+  editor.markHistoryStoppingPoint("toggle checkbox");
+  editor.updateShape<TableShape>({ id: shapeId, type: "table", props: { cells } });
 }
 
 export function setNumberFormat(editor: Editor, shapeId: TLShapeId, numFmt: string) {

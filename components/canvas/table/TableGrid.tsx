@@ -1,7 +1,7 @@
 import type { KeyboardEvent as ReactKeyboardEvent, Ref, TouchEventHandler } from "react";
 import { cellKey, columnLabel, type createCellDisplay } from "@/lib/tables/formula";
 import { conditionalStyle, type ConditionalRule } from "@/lib/tables/conditional";
-import { formatCellValue } from "@/lib/tables/format";
+import { cellDisplay, isChecked, resolveCellType } from "@/lib/tables/cellType";
 import type { Pos } from "@/lib/tables/grid";
 import { mergeAt, type Merge } from "@/lib/tables/merges";
 import { tableStyleFor, type CellStyle, type TableSettings } from "@/lib/tables/styles";
@@ -27,6 +27,7 @@ type TableGridProps = {
   rowHeights: number[];
   isEditing: boolean;
   displayCell: ReturnType<typeof createCellDisplay>;
+  cells: Record<string, string>;
   rules: ConditionalRule[];
   styles: Record<string, CellStyle>;
   settings: TableSettings;
@@ -50,6 +51,7 @@ export function TableGrid({
   rowHeights,
   isEditing,
   displayCell,
+  cells,
   rules,
   styles,
   settings,
@@ -122,13 +124,17 @@ export function TableGrid({
             const bottom =
               styles[cellKey(c, lastRow)]?.border?.bottom ?? styles[cellKey(c, lastRow + 1)]?.border?.top;
             const tableStyle = tableStyleFor(settings, r);
+            const type = resolveCellType(style, settings.columnTypes, settings.headerRow, c, r);
+            const shown = displayCell(cellKey(c, r));
             const ruleStyle = rules.length ? conditionalStyle(rules, c, r, { display: displayCell, truthy: displayCell.truthy }) : undefined;
             return (
               <TableCell
                 key={c}
                 col={c}
                 row={r}
-                display={formatCellValue(displayCell(cellKey(c, r)), style)}
+                display={cellDisplay(cells[cellKey(c, r)] ?? "", shown, style, type)}
+                cellType={type}
+                checked={type === "checkbox" && isChecked(shown)}
                 cellStyle={style}
                 tableFill={tableStyle.fill}
                 tableBold={tableStyle.bold}
@@ -137,7 +143,7 @@ export function TableGrid({
                 borderRight={right}
                 borderBottom={bottom}
                 borderLeft={c === 0 ? style?.border?.left : undefined}
-                spill={spillFor(c, lastCol, r, style)}
+                spill={type === "checkbox" ? 0 : spillFor(c, lastCol, r, style)}
                 spanCols={lastCol - c + 1}
                 spanRows={lastRow - r + 1}
                 isSelected={isEditing && selected.col === c && selected.row === r}

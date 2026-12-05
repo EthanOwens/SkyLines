@@ -10,6 +10,17 @@ import {
   summarizeSelection,
 } from "../lib/tables/formulaEdit.ts";
 import { deleteLines, getCellDisplay, insertLines, moveLines, toTsv } from "../lib/tables/grid.ts";
+import {
+  applyCellType,
+  cellDisplay,
+  cleanColumnTypes,
+  deleteColumnTypes,
+  insertColumnTypes,
+  isChecked,
+  moveColumnTypes,
+  resolveCellType,
+  toggledCheckbox,
+} from "../lib/tables/cellType.ts";
 import { decimalsPatch, formatCellValue } from "../lib/tables/format.ts";
 import { applyBorders, patchStyles, presetColors, presetFor, tableStyleFor } from "../lib/tables/styles.ts";
 import {
@@ -547,6 +558,79 @@ assert.equal(sanitizeStyle("x"), undefined);
   );
   // A merge is one cell.
   assert.equal(summarizeSelection([{ c0: 0, c1: 1, r0: 0, r1: 0 }], shown, [{ c0: 0, c1: 1, r0: 0, r1: 0 }]), null);
+}
+
+{
+  // Checkbox and date cells.
+  assert.equal(show({ B1: "TRUE", B2: "FALSE", B3: "TRUE", C1: "=COUNTIF(B1:B5,TRUE)" }, "C1"), "2");
+  assert.equal(show({ B1: "TRUE", B2: "FALSE", C1: "=B1+B2" }, "C1"), "1");
+  assert.equal(show({ C1: "2026-12-02", D1: "=C1+7" }, "D1"), "46365");
+  assert.equal(formatCellValue("46365", { numFmt: "date-long" }), "Dec 9, 2026");
+  assert.equal(show({ C1: "2026-12-02", D1: "=C1+7" }, "C1"), "2026-12-02");
+
+  assert.equal(isChecked("true"), true);
+  assert.equal(isChecked("FALSE"), false);
+  assert.equal(isChecked(""), false);
+  assert.equal(toggledCheckbox(""), "TRUE");
+  assert.equal(toggledCheckbox("TRUE"), "FALSE");
+
+  const types = { 0: { type: "checkbox" }, 2: { type: "date" } };
+  assert.equal(resolveCellType(undefined, types, false, 0, 0), "checkbox");
+  assert.equal(resolveCellType(undefined, types, true, 0, 0), "text");
+  assert.equal(resolveCellType(undefined, types, true, 0, 1), "checkbox");
+  assert.equal(resolveCellType({ type: "text" }, types, true, 0, 1), "text");
+  assert.equal(resolveCellType({ type: "date" }, types, true, 1, 1), "date");
+  assert.equal(resolveCellType(undefined, undefined, false, 5, 5), "text");
+
+  // Dates default to the long format; other text and formats are left alone.
+  assert.equal(cellDisplay("2026-12-02", "2026-12-02", undefined, "date"), "Dec 2, 2026");
+  assert.equal(cellDisplay("=C1+7", "46365", undefined, "date"), "Dec 9, 2026");
+  assert.equal(cellDisplay("2026-12-02", "2026-12-02", { numFmt: "date-mdy" }, "date"), "12/02/2026");
+  assert.equal(cellDisplay("soon", "soon", undefined, "date"), "soon");
+  assert.equal(cellDisplay("5", "5", undefined, "date"), "5");
+  assert.equal(cellDisplay("2026-12-02", "2026-12-02", undefined, "text"), "2026-12-02");
+
+  // A whole-column selection sets the column type; a partial one sets per-cell types.
+  const col0 = [{ c0: 0, c1: 0, r0: 0, r1: 4 }];
+  const set = applyCellType({ A1: { type: "date", bold: true } }, undefined, col0, "checkbox", 5, false);
+  assert.deepEqual(set.columnTypes, { 0: { type: "checkbox" } });
+  assert.deepEqual(set.styles, { A1: { bold: true } });
+  const cell = applyCellType({}, set.columnTypes, [{ c0: 0, c1: 0, r0: 2, r1: 2 }], "text", 5, false);
+  assert.deepEqual(cell.styles, { A3: { type: "text" } });
+  assert.deepEqual(cell.columnTypes, { 0: { type: "checkbox" } });
+  const same = applyCellType(cell.styles, cell.columnTypes, [{ c0: 0, c1: 0, r0: 2, r1: 2 }], "checkbox", 5, false);
+  assert.deepEqual(same.styles, {});
+  assert.deepEqual(applyCellType({}, cell.columnTypes, col0, "text", 5, false).columnTypes, {});
+  assert.deepEqual(applyCellType({}, undefined, [{ c0: 1, c1: 1, r0: 0, r1: 1 }], "date", 5, false).styles, {
+    B1: { type: "date" },
+    B2: { type: "date" },
+  });
+  // A header-row cell in a typed column gets an explicit type only when it differs from text.
+  assert.deepEqual(applyCellType({}, { 0: { type: "checkbox" } }, [{ c0: 0, c1: 0, r0: 0, r1: 0 }], "checkbox", 5, true).styles, {
+    A1: { type: "checkbox" },
+  });
+
+  // Saved values carry no undefined at any depth.
+  const clean = cleanColumnTypes({ 0: { type: "date", listId: undefined }, 1: { type: "text" }, 2: { type: "dropdown", listId: "l1" } });
+  assert.deepEqual(clean, { 0: { type: "date" }, 2: { type: "dropdown", listId: "l1" } });
+  assert.equal(JSON.stringify(set.styles), JSON.stringify(JSON.parse(JSON.stringify(set.styles))));
+  assert.ok(!Object.values(clean).some((e) => Object.values(e).includes(undefined)));
+  const patched = applyCellType({ A1: { type: "date" } }, undefined, [{ c0: 0, c1: 0, r0: 0, r1: 0 }], "text", 5, false);
+  assert.ok(!("type" in (patched.styles.A1 ?? {})) && !("listId" in (patched.styles.A1 ?? {})));
+
+  // Column types follow column insert, delete and move.
+  const ct = { 1: { type: "checkbox" }, 3: { type: "date" } };
+  assert.deepEqual(insertColumnTypes(ct, 1, 2), { 3: { type: "checkbox" }, 5: { type: "date" } });
+  assert.deepEqual(insertColumnTypes(ct, 2, 1), { 1: { type: "checkbox" }, 4: { type: "date" } });
+  assert.deepEqual(deleteColumnTypes(ct, 1, 2), { 1: { type: "date" } });
+  assert.deepEqual(deleteColumnTypes(ct, 3, 3), { 1: { type: "checkbox" } });
+  assert.deepEqual(moveColumnTypes(ct, (i) => (i === 1 ? 3 : i === 3 ? 1 : i)), { 3: { type: "checkbox" }, 1: { type: "date" } });
+
+  const g = { colWidths: [100, 100, 100, 100], rowHeights: [28], cells: {}, styles: {}, columnTypes: ct };
+  assert.deepEqual(insertLines(g, "col", 0, 1).columnTypes, { 2: { type: "checkbox" }, 4: { type: "date" } });
+  assert.deepEqual(insertLines(g, "row", 0, 1).columnTypes, ct);
+  assert.deepEqual(deleteLines(g, "col", 0, 0).columnTypes, { 0: { type: "checkbox" }, 2: { type: "date" } });
+  assert.deepEqual(moveLines(g, "col", 1, 1, 2).columnTypes, { 2: { type: "checkbox" }, 3: { type: "date" } });
 }
 
 console.log("formula tests passed");

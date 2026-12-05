@@ -4,6 +4,7 @@
 import { cellKey, createCellDisplay, parseCellKey, rewriteFormulaRefs, usesVolatileFunctions } from "./formula.ts";
 import { deleteRuleLines, insertRuleLines, moveRuleLines, type ConditionalRule } from "./conditional.ts";
 import { deleteMerges, insertMerges, mergeAt, moveMerges, type Merge } from "./merges.ts";
+import { deleteColumnTypes, insertColumnTypes, moveColumnTypes, type ColumnTypes } from "./cellType.ts";
 import type { CellStyle } from "./styles.ts";
 
 export const TABLE_GUTTER_WIDTH = 36;
@@ -29,6 +30,8 @@ export type Grid = {
   merges?: Merge[];
   // Mirrors settings.conditional, likewise optional.
   conditional?: ConditionalRule[];
+  // Mirrors settings.columnTypes, keyed by column index.
+  columnTypes?: ColumnTypes;
 };
 export type GridWithSize = Grid & { w: number; h: number };
 
@@ -79,10 +82,11 @@ export function insertLines(grid: Grid, axis: Axis, at: number, count: number): 
   });
   const merges = grid.merges && insertMerges(grid.merges, axis, at, count);
   const conditional = grid.conditional && insertRuleLines(grid.conditional, axis, at, count);
+  const columnTypes = axis === "col" && grid.columnTypes ? insertColumnTypes(grid.columnTypes, at, count) : grid.columnTypes;
   return withSize(
     axis === "col"
-      ? { colWidths: nextSizes, rowHeights: grid.rowHeights, cells, styles, merges, conditional }
-      : { colWidths: grid.colWidths, rowHeights: nextSizes, cells, styles, merges, conditional },
+      ? { colWidths: nextSizes, rowHeights: grid.rowHeights, cells, styles, merges, conditional, columnTypes }
+      : { colWidths: grid.colWidths, rowHeights: nextSizes, cells, styles, merges, conditional, columnTypes },
   );
 }
 
@@ -100,10 +104,11 @@ export function deleteLines(grid: Grid, axis: Axis, start: number, end: number):
   });
   const merges = grid.merges && deleteMerges(grid.merges, axis, start, end);
   const conditional = grid.conditional && deleteRuleLines(grid.conditional, axis, start, end);
+  const columnTypes = axis === "col" && grid.columnTypes ? deleteColumnTypes(grid.columnTypes, start, end) : grid.columnTypes;
   return withSize(
     axis === "col"
-      ? { colWidths: nextSizes, rowHeights: grid.rowHeights, cells, styles, merges, conditional }
-      : { colWidths: grid.colWidths, rowHeights: nextSizes, cells, styles, merges, conditional },
+      ? { colWidths: nextSizes, rowHeights: grid.rowHeights, cells, styles, merges, conditional, columnTypes }
+      : { colWidths: grid.colWidths, rowHeights: nextSizes, cells, styles, merges, conditional, columnTypes },
   );
 }
 
@@ -123,10 +128,12 @@ export function moveLines(grid: Grid, axis: Axis, start: number, end: number, to
   });
   const merges = grid.merges && moveMerges(grid.merges, axis, (i) => newIndex[i] ?? i);
   const conditional = grid.conditional && moveRuleLines(grid.conditional, axis, (i) => newIndex[i] ?? i);
+  const columnTypes =
+    axis === "col" && grid.columnTypes ? moveColumnTypes(grid.columnTypes, (i) => newIndex[i] ?? i) : grid.columnTypes;
   return withSize(
     axis === "col"
-      ? { colWidths: nextSizes, rowHeights: grid.rowHeights, cells, styles, merges, conditional }
-      : { colWidths: grid.colWidths, rowHeights: nextSizes, cells, styles, merges, conditional },
+      ? { colWidths: nextSizes, rowHeights: grid.rowHeights, cells, styles, merges, conditional, columnTypes }
+      : { colWidths: grid.colWidths, rowHeights: nextSizes, cells, styles, merges, conditional, columnTypes },
   );
 }
 
