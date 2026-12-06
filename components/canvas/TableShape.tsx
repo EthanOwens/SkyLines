@@ -105,7 +105,9 @@ const settingsValidator = T.object({
   columnTypes: T.dict(T.string, T.object({ type: cellType, listId: T.string.optional() })).optional(),
   hiddenRows: T.arrayOf(T.number).optional(),
   hiddenCols: T.arrayOf(T.number).optional(),
-  filters: T.dict(T.string, T.jsonValue).optional(),
+  filterOn: T.boolean.optional(),
+  filters: T.dict(T.string, T.object({ values: T.arrayOf(T.string).optional(), contains: T.string.optional() })).optional(),
+  filteredRows: T.arrayOf(T.number).optional(),
   conditional: T.arrayOf(T.jsonValue).optional(),
   merges: T.arrayOf(T.object({ c0: T.number, r0: T.number, c1: T.number, r1: T.number })).optional(),
 });

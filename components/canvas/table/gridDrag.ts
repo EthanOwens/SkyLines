@@ -68,7 +68,8 @@ export type StartMoveArgs = {
 export function startMove({ editor, shapeId, e, handle, axis, start, end, setMoveDrop, onMoved }: StartMoveArgs) {
   const latest = editor.getShape<TableShape>(shapeId);
   if (!latest) return;
-  const hidden = (axis === "col" ? latest.props.settings.hiddenCols : latest.props.settings.hiddenRows) ?? [];
+  const { hiddenCols, hiddenRows, filteredRows } = latest.props.settings;
+  const hidden = axis === "col" ? (hiddenCols ?? []) : [...(hiddenRows ?? []), ...(filteredRows ?? [])];
   // Hidden lines take no space on screen.
   const sizes = (axis === "col" ? latest.props.colWidths : latest.props.rowHeights).map((size, i) =>
     hidden.includes(i) ? 0 : size,

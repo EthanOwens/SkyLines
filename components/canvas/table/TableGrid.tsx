@@ -33,7 +33,9 @@ type TableGridProps = {
   styles: Record<string, CellStyle>;
   settings: TableSettings;
   merges: Merge[];
+  // Rows taking no space (hidden by hand or by a filter), and just those hidden by hand.
   hiddenRows: ReadonlySet<number>;
+  manualHiddenRows: ReadonlySet<number>;
   hiddenCols: ReadonlySet<number>;
   selected: Pos;
   inSelection: (pos: Pos) => boolean;
@@ -112,6 +114,7 @@ export function TableGrid({
   settings,
   merges,
   hiddenRows,
+  manualHiddenRows,
   hiddenCols,
   selected,
   inSelection,
@@ -162,7 +165,7 @@ export function TableGrid({
         <div key={`r${r}`} style={{ display: "contents" }}>
           <div data-header="row" data-index={r} style={{ ...gutterStyle, position: "relative" }}>
             {r + 1}
-            <UnhideMarkers axis="row" index={r} hidden={hiddenRows} />
+            <UnhideMarkers axis="row" index={r} hidden={manualHiddenRows} />
             {isEditing && (
               <div
                 data-resize="row"
@@ -211,6 +214,7 @@ export function TableGrid({
                 spill={type === "checkbox" || type === "dropdown" ? 0 : spillFor(c, lastCol, r, style)}
                 spanCols={visibleCount(hiddenCols, c, lastCol)}
                 spanRows={visibleCount(hiddenRows, r, lastRow)}
+                filterState={settings.filterOn && r === 0 ? (settings.filters?.[c] ? "active" : "idle") : undefined}
                 isSelected={isEditing && selected.col === c && selected.row === r}
                 inRange={isEditing && inSelection({ col: c, row: r })}
                 editValue={editingCell?.col === c && editingCell.row === r ? editingCell.value : null}

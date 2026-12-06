@@ -46,7 +46,10 @@ export type TableSettings = {
   columnTypes?: Record<string, { type: CellType; listId?: string }>;
   hiddenRows?: number[];
   hiddenCols?: number[];
-  filters?: Record<string, unknown>;
+  filterOn?: boolean;
+  filters?: Record<string, { values?: string[]; contains?: string }>;
+  // Rows the last applied filter hid; edits don't change it until a filter is reapplied.
+  filteredRows?: number[];
   conditional?: unknown[];
   merges?: { c0: number; r0: number; c1: number; r1: number }[];
 };

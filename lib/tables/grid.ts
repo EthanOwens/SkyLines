@@ -6,6 +6,7 @@ import { deleteRuleLines, insertRuleLines, moveRuleLines, type ConditionalRule }
 import { deleteMerges, insertMerges, mergeAt, moveMerges, type Merge } from "./merges.ts";
 import { deleteColumnTypes, insertColumnTypes, moveColumnTypes, type ColumnTypes } from "./cellType.ts";
 import { deleteHidden, insertHidden, moveHidden } from "./hidden.ts";
+import { deleteFilterCols, insertFilterCols, moveFilterCols, type Filters } from "./filter.ts";
 import type { CellStyle } from "./styles.ts";
 
 export const TABLE_GUTTER_WIDTH = 36;
@@ -36,6 +37,9 @@ export type Grid = {
   // Mirror settings.hiddenRows / hiddenCols; hidden lines take no space in w and h.
   hiddenRows?: number[];
   hiddenCols?: number[];
+  // Mirror settings.filters and the rows the last applied filter hid; those rows take no space either.
+  filters?: Filters;
+  filteredRows?: number[];
 };
 export type GridWithSize = Grid & { w: number; h: number };
 
@@ -56,7 +60,7 @@ export function withSize(grid: Grid): GridWithSize {
   return {
     ...grid,
     w: TABLE_GUTTER_WIDTH + shown(grid.colWidths, grid.hiddenCols),
-    h: TABLE_HEADER_HEIGHT + shown(grid.rowHeights, grid.hiddenRows),
+    h: TABLE_HEADER_HEIGHT + shown(grid.rowHeights, grid.filteredRows?.length ? [...(grid.hiddenRows ?? []), ...grid.filteredRows] : grid.hiddenRows),
   };
 }
 
@@ -86,6 +90,8 @@ function assemble(grid: Grid, axis: Axis, sizes: number[], rest: Pick<Grid, "cel
     rowHeights: axis === "row" ? sizes : grid.rowHeights,
     ...(grid.hiddenRows && { hiddenRows: grid.hiddenRows }),
     ...(grid.hiddenCols && { hiddenCols: grid.hiddenCols }),
+    ...(grid.filters && { filters: grid.filters }),
+    ...(grid.filteredRows && { filteredRows: grid.filteredRows }),
     ...rest,
   };
   return withSize(next);
@@ -111,6 +117,7 @@ export function insertLines(grid: Grid, axis: Axis, at: number, count: number): 
     conditional,
     columnTypes,
     ...hiddenPatch(axis, hidden && insertHidden(hidden, at, count)),
+    ...filterPatch(grid, axis, (rows) => insertHidden(rows, at, count), (f) => insertFilterCols(f, at, count)),
   });
 }
 
@@ -137,6 +144,7 @@ export function deleteLines(grid: Grid, axis: Axis, start: number, end: number):
     conditional,
     columnTypes,
     ...hiddenPatch(axis, hidden && deleteHidden(hidden, start, end)),
+    ...filterPatch(grid, axis, (rows) => deleteHidden(rows, start, end), (f) => deleteFilterCols(f, start, end)),
   });
 }
 
@@ -147,6 +155,22 @@ function hiddenFor(grid: Grid, axis: Axis) {
 function hiddenPatch(axis: Axis, hidden: number[] | undefined): Partial<Grid> {
   if (!hidden) return {};
   return axis === "col" ? { hiddenCols: hidden } : { hiddenRows: hidden };
+}
+
+// Filter columns and the rows they hid follow a line edit; a table left without filters keeps no hidden rows.
+function filterPatch(
+  grid: Grid,
+  axis: Axis,
+  rows: (list: number[]) => number[],
+  cols: (filters: Filters) => Filters,
+): Partial<Grid> {
+  if (!grid.filters && !grid.filteredRows) return {};
+  const filters = axis === "col" && grid.filters ? cols(grid.filters) : grid.filters;
+  const filteredRows = axis === "row" && grid.filteredRows ? rows(grid.filteredRows) : grid.filteredRows;
+  return {
+    ...(filters && { filters }),
+    ...(filteredRows && { filteredRows: filters && Object.keys(filters).length ? filteredRows : [] }),
+  };
 }
 
 // Reorders the lines: `order[i]` is the old index of the line that ends up at position i.
@@ -172,6 +196,7 @@ export function permuteLines(grid: Grid, axis: Axis, order: number[], keepRanges
     conditional,
     columnTypes,
     ...hiddenPatch(axis, hidden && moveHidden(hidden, (i) => newIndex[i] ?? i)),
+    ...filterPatch(grid, axis, (rows) => moveHidden(rows, (i) => newIndex[i] ?? i), (f) => moveFilterCols(f, (i) => newIndex[i] ?? i)),
   });
 }
 

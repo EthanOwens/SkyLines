@@ -23,6 +23,7 @@ import {
   type Range,
 } from "./grid.ts";
 import { decimalsPatch } from "./format.ts";
+import { FIRST_FILTER_ROW, cleanFilters, filteredRows, withColumnFilter, type ColumnFilter, type Filters } from "./filter.ts";
 import { setHidden } from "./hidden.ts";
 import { sortRowsBy, type SortDir } from "./sort.ts";
 import { cellLinkTarget } from "./link.ts";
@@ -39,6 +40,8 @@ export function gridOf(props: TableShape["props"]): Grid {
     columnTypes: props.settings.columnTypes ?? {},
     hiddenRows: props.settings.hiddenRows ?? [],
     hiddenCols: props.settings.hiddenCols ?? [],
+    filters: cleanFilters(props.settings.filters),
+    filteredRows: props.settings.filteredRows ?? [],
   };
 }
 
@@ -51,12 +54,16 @@ function settingsWith(
     lists?: DropdownList[];
     hiddenRows?: number[];
     hiddenCols?: number[];
+    filters?: Filters;
+    filteredRows?: number[];
+    filterOn?: boolean;
   },
 ) {
   const next: Record<string, unknown> = { ...settings };
   for (const [key, value] of Object.entries(patch)) {
     if (value === undefined) continue;
-    if (Array.isArray(value) ? value.length : Object.keys(value).length) next[key] = value;
+    const filled = typeof value === "boolean" ? value : Array.isArray(value) ? value.length : Object.keys(value).length;
+    if (filled) next[key] = value;
     else delete next[key];
   }
   return next as TableShape["props"]["settings"];
@@ -67,13 +74,13 @@ function settingsWithMerges(settings: TableShape["props"]["settings"], merges: M
 }
 
 export function applyGrid(editor: Editor, shapeId: TLShapeId, next: GridWithSize, label: string) {
-  const { merges, conditional, columnTypes, hiddenRows, hiddenCols, ...props } = next;
+  const { merges, conditional, columnTypes, hiddenRows, hiddenCols, filters, filteredRows, ...props } = next;
   const latest = editor.getShape<TableShape>(shapeId);
   editor.markHistoryStoppingPoint(label);
   editor.updateShape<TableShape>({
     id: shapeId,
     type: "table",
-    props: latest ? { ...props, settings: settingsWith(latest.props.settings, { merges, conditional, columnTypes, hiddenRows, hiddenCols }) } : props,
+    props: latest ? { ...props, settings: settingsWith(latest.props.settings, { merges, conditional, columnTypes, hiddenRows, hiddenCols, filters, filteredRows }) } : props,
   });
 }
 
@@ -544,6 +551,41 @@ export function setLinesHidden(editor: Editor, shapeId: TLShapeId, axis: Axis, i
     },
   });
   return true;
+}
+
+// Stores the filters and re-evaluates every row against them; rows hide until the next apply.
+function writeFilters(editor: Editor, shapeId: TLShapeId, filters: Filters, label: string, filterOn?: boolean) {
+  const latest = editor.getShape<TableShape>(shapeId);
+  if (!latest) return;
+  const { cells, colWidths, rowHeights, settings } = latest.props;
+  const display = getCellDisplay(cells, colWidths.length, rowHeights.length);
+  const hidden = filteredRows(filters, (c, r) => display(cellKey(c, r)), FIRST_FILTER_ROW, rowHeights.length - 1);
+  const patch = { filters, filteredRows: hidden, ...(filterOn === undefined ? {} : { filterOn }) };
+  const grid = withSize({ ...gridOf(latest.props), filters, filteredRows: hidden });
+  editor.markHistoryStoppingPoint(label);
+  editor.updateShape<TableShape>({
+    id: shapeId,
+    type: "table",
+    props: { w: grid.w, h: grid.h, settings: settingsWith(settings, patch) },
+  });
+}
+
+export function setFilterColumn(editor: Editor, shapeId: TLShapeId, col: number, filter: ColumnFilter | null) {
+  const latest = editor.getShape<TableShape>(shapeId);
+  if (!latest) return;
+  const filters = withColumnFilter(cleanFilters(latest.props.settings.filters), col, filter);
+  writeFilters(editor, shapeId, filters, filter ? "filter table column" : "clear table column filter");
+}
+
+export function clearAllFilters(editor: Editor, shapeId: TLShapeId) {
+  writeFilters(editor, shapeId, {}, "clear table filters");
+}
+
+// Turning the filter row off also drops every filter.
+export function setFilterOn(editor: Editor, shapeId: TLShapeId, on: boolean) {
+  const latest = editor.getShape<TableShape>(shapeId);
+  if (!latest) return;
+  writeFilters(editor, shapeId, on ? cleanFilters(latest.props.settings.filters) : {}, on ? "show table filters" : "hide table filters", on);
 }
 
 export function tableGridElement(shapeId: TLShapeId) {

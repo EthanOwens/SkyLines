@@ -45,6 +45,8 @@ import {
   setBorders,
   setCellType,
   setCellValue,
+  clearAllFilters,
+  setFilterColumn,
   setLinesHidden,
   sortSelection,
   setNumberFormat,
@@ -61,6 +63,8 @@ import { suppressReenterEditAfterEndingSession } from "../RichTextTool";
 import type { TableShape } from "../TableShape";
 import { AddLineButtons } from "./AddLineButtons";
 import { FormulaSuggestions, useFormulaSuggest } from "./FormulaSuggestions";
+import { FilterMenu } from "./FilterMenu";
+import { cleanFilters, distinctValues, FIRST_FILTER_ROW } from "@/lib/tables/filter";
 import { TableContextMenu, type TableMenuItem } from "./TableContextMenu";
 import { parseRules } from "@/lib/tables/conditional";
 import { TableGrid, gutterStyle } from "./TableGrid";
@@ -87,6 +91,7 @@ export function TableShapeComponent({ shape }: { shape: TableShape }) {
   const gridRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const [menu, setMenu] = useState<{ x: number; y: number; header: string | null; items?: TableMenuItem[] } | null>(null);
+  const [filterMenu, setFilterMenu] = useState<{ col: number; x: number; y: number } | null>(null);
   const dragCleanupRef = useRef<(() => void) | null>(null);
   const [moveDrop, setMoveDrop] = useState<MoveDrop | null>(null);
   const draft = useAppStore((s) => s.tableDraft);
@@ -110,7 +115,9 @@ export function TableShapeComponent({ shape }: { shape: TableShape }) {
   const merges = shape.props.settings.merges ?? NO_MERGES;
   const hiddenRowList = shape.props.settings.hiddenRows ?? NO_HIDDEN;
   const hiddenColList = shape.props.settings.hiddenCols ?? NO_HIDDEN;
-  const hiddenRows = useMemo(() => new Set(hiddenRowList), [hiddenRowList]);
+  const filteredRowList = shape.props.settings.filteredRows ?? NO_HIDDEN;
+  const manualHiddenRows = useMemo(() => new Set(hiddenRowList), [hiddenRowList]);
+  const hiddenRows = useMemo(() => new Set([...hiddenRowList, ...filteredRowList]), [hiddenRowList, filteredRowList]);
   const hiddenCols = useMemo(() => new Set(hiddenColList), [hiddenColList]);
   const { addToast } = useToasts();
   useEffect(() => {
@@ -173,6 +180,7 @@ export function TableShapeComponent({ shape }: { shape: TableShape }) {
     if (!isEditing) {
       setDraft(null);
       setMenu(null);
+      setFilterMenu(null);
       return;
     }
     // A text box that was being edited can leave a destroyed Tiptap editor in the store.
@@ -455,6 +463,15 @@ export function TableShapeComponent({ shape }: { shape: TableShape }) {
       gridRef.current?.focus();
       return;
     }
+    const filterButton = target.closest<HTMLElement>("[data-filter-button]");
+    if (filterButton && cell && e.button === 0) {
+      const col = Number(filterButton.dataset.filterButton);
+      select({ col, row: 0 });
+      gridRef.current?.focus();
+      const rect = cell.getBoundingClientRect();
+      setFilterMenu({ col, x: rect.left, y: rect.bottom });
+      return;
+    }
     if (pointAt(e, cell, header)) return;
     if (header) {
       const kind = header.dataset.header;
@@ -652,6 +669,13 @@ export function TableShapeComponent({ shape }: { shape: TableShape }) {
   );
 
   const closeMenu = useCallback(() => setMenu(null), []);
+  const closeFilterMenu = useCallback(() => setFilterMenu(null), []);
+  const filterChoices = useMemo(
+    () => (filterMenu ? distinctValues((r) => displayCell(cellKey(filterMenu.col, r)), FIRST_FILTER_ROW, rows - 1) : null),
+    // displayCell is recreated per render but keyed on cells.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [filterMenu?.col, cells, rows],
+  );
   function runMenuItem(run: () => void) {
     setMenu(null);
     run();
@@ -940,6 +964,7 @@ export function TableShapeComponent({ shape }: { shape: TableShape }) {
           settings={shape.props.settings}
           merges={merges}
           hiddenRows={hiddenRows}
+          manualHiddenRows={manualHiddenRows}
           hiddenCols={hiddenCols}
           selected={selected}
           inSelection={inSelection}
@@ -976,6 +1001,26 @@ export function TableShapeComponent({ shape }: { shape: TableShape }) {
         anchor={editingCell?.from === "cell" ? inputRef.current : null}
         onPick={pickSuggestion}
       />
+      {filterMenu && filterChoices && (
+        <FilterMenu
+          position={filterMenu}
+          col={filterMenu.col}
+          values={filterChoices.values}
+          blanks={filterChoices.blanks}
+          current={cleanFilters(shape.props.settings.filters)[String(filterMenu.col)]}
+          onApply={(filter) => {
+            setFilterColumn(editor, shape.id, filterMenu.col, filter);
+            closeFilterMenu();
+            gridRef.current?.focus();
+          }}
+          onClearAll={() => {
+            clearAllFilters(editor, shape.id);
+            closeFilterMenu();
+            gridRef.current?.focus();
+          }}
+          onClose={closeFilterMenu}
+        />
+      )}
       {menu && <TableContextMenu position={menu} items={menu.items ?? menuItems} onClose={closeMenu} onRun={runMenuItem} />}
     </HTMLContainer>
   );

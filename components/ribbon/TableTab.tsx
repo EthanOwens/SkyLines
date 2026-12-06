@@ -13,6 +13,7 @@ import {
   Bold,
   ChevronDown,
   Eraser,
+  Filter,
   Italic,
   List,
   MoveLeft,
@@ -50,6 +51,7 @@ import {
   selectionFor,
   setBorders,
   setCellType,
+  setFilterOn,
   setLinesHidden,
   setNumberFormat,
   setTableStyle,
@@ -622,6 +624,14 @@ export function TableTab({ editor }: { editor: Editor }) {
             },
           ]}
         />
+        <FormatButton
+          field="filter"
+          label="Filter"
+          active={!!tableSettings.filterOn}
+          onPress={act(() => setFilterOn(editor, shapeId, !tableSettings.filterOn))}
+        >
+          <Filter className="h-3.5 w-3.5" />
+        </FormatButton>
       </Group>
       <GroupDivider />
       <Group label="Table">

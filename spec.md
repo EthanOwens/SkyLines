@@ -506,7 +506,7 @@ Test steps:
 
 ### T21 Filter
 
-Status: todo
+Status: done
 Depends on: T20
 Tester: yes, filtered rows are observable
 
@@ -637,3 +637,4 @@ Test steps:
 - [x] T18 Dropdown cells with editable option lists
 - [x] T19 Links and comments in cells
 - [x] T20 Sort and hide rows and columns
+- [x] T21 Filter

@@ -11,6 +11,17 @@ import {
 } from "../lib/tables/formulaEdit.ts";
 import { deleteLines, getCellDisplay, insertLines, moveLines, toTsv } from "../lib/tables/grid.ts";
 import { compareValues, sortRowsBy, sortedRows } from "../lib/tables/sort.ts";
+import {
+  buildFilter,
+  cleanFilters,
+  deleteFilterCols,
+  distinctValues,
+  filteredRows,
+  insertFilterCols,
+  matchesFilter,
+  moveFilterCols,
+  withColumnFilter,
+} from "../lib/tables/filter.ts";
 import { deleteHidden, hiddenRuns, insertHidden, moveHidden, setHidden } from "../lib/tables/hidden.ts";
 import { cellLinkTarget, normalizeCellLink, normalizeComment } from "../lib/tables/link.ts";
 import {
@@ -811,6 +822,45 @@ assert.equal(sanitizeStyle("x"), undefined);
   assert.equal(insertLines(hid, "col", 0, 0).w, 36 + 100 + 100);
   // Sorting carries the hidden rows with their rows.
   assert.deepEqual(sortRowsBy({ ...sortGrid, hiddenRows: [2] }, 1, 3, 0, "asc", (c, r) => sortGrid.cells[cellKey(c, r)] ?? "").grid.hiddenRows, [1]);
+
+  // Filters.
+  const status = ["Status", "done", "todo", "done", "", "Done"];
+  const at = (c, r) => (c === 1 ? status[r] : "");
+  const distinct = distinctValues((r) => status[r], 1, 5);
+  assert.deepEqual(distinct, { values: ["done", "Done", "todo"], blanks: true });
+  assert.equal(matchesFilter({ contains: "DO" }, "todo"), true);
+  assert.equal(matchesFilter({ values: ["done"] }, "Done"), false);
+  assert.equal(matchesFilter({ values: ["done"], contains: "x" }, "done"), false);
+  assert.deepEqual(buildFilter(["", "done", "Done", "todo"], ["", "done", "Done", "todo"], " "), null);
+  assert.deepEqual(buildFilter(["done"], ["", "done", "todo"], ""), { values: ["done"] });
+  assert.deepEqual(buildFilter(["done", "todo"], ["done", "todo"], "o"), { contains: "o" });
+  const only = withColumnFilter({}, 1, { values: ["done"] });
+  assert.deepEqual(filteredRows(only, at, 1, 5), [2, 4, 5]);
+  assert.deepEqual(filteredRows({ 1: { values: ["", "done"] } }, at, 1, 5), [2, 5]);
+  assert.deepEqual(filteredRows(withColumnFilter(only, 1, null), at, 1, 5), []);
+  // Two columns both apply.
+  assert.deepEqual(filteredRows({ ...only, 0: { contains: "zzz" } }, at, 1, 5), [1, 2, 3, 4, 5]);
+  assert.deepEqual(cleanFilters({ 1: { values: ["a", 3], contains: "" }, x: {}, 2: null, 3: { contains: "q" } }), {
+    1: { values: ["a"] },
+    3: { contains: "q" },
+  });
+  assert.deepEqual(insertFilterCols({ 1: { contains: "a" } }, 1, 2), { 3: { contains: "a" } });
+  assert.deepEqual(deleteFilterCols({ 1: { contains: "a" }, 2: { contains: "b" } }, 1, 1), { 1: { contains: "b" } });
+  assert.deepEqual(moveFilterCols({ 0: { contains: "a" } }, (i) => (i === 0 ? 2 : i)), { 2: { contains: "a" } });
+  // A filtered row stays hidden after an edit until the filter is reapplied, and is separate from hand-hidden rows.
+  const filt = { ...sortGrid, filters: { 1: { values: ["done"] } }, filteredRows: [2], hiddenRows: [3] };
+  assert.equal(insertLines(filt, "row", 0, 0).h, 24 + 28 + 30 + 28);
+  assert.deepEqual(insertLines(filt, "row", 0, 1).filteredRows, [3]);
+  assert.deepEqual(insertLines(filt, "row", 0, 1).hiddenRows, [4]);
+  assert.deepEqual(deleteLines(filt, "row", 2, 2).filteredRows, []);
+  assert.deepEqual(moveLines(filt, "row", 2, 2, 0).filteredRows, [0]);
+  assert.deepEqual(insertLines(filt, "col", 0, 1).filters, { 2: { values: ["done"] } });
+  assert.deepEqual(deleteLines(filt, "col", 1, 1).filters, {});
+  assert.deepEqual(deleteLines(filt, "col", 1, 1).filteredRows, []);
+  assert.deepEqual(moveLines(filt, "col", 1, 1, 0).filters, { 0: { values: ["done"] } });
+  const sortedFilt = sortRowsBy(filt, 1, 3, 0, "asc", (c, r) => sortGrid.cells[cellKey(c, r)] ?? "");
+  assert.deepEqual(sortedFilt.grid.filteredRows, [1]);
+  assert.deepEqual(sortedFilt.grid.filters, { 1: { values: ["done"] } });
 }
 
 console.log("formula tests passed");

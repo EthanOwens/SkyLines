@@ -1,5 +1,6 @@
 import { memo, useState, type KeyboardEvent as ReactKeyboardEvent, type Ref } from "react";
 import { createPortal } from "react-dom";
+import { Filter } from "lucide-react";
 import { parseReference } from "@/lib/references/format";
 import { useResolvedReference } from "@/lib/references/useResolvedReference";
 import { cellKey } from "@/lib/tables/formula";
@@ -50,6 +51,8 @@ type TableCellProps = {
   // Grid tracks covered; above 1 only for a merged cell.
   spanCols: number;
   spanRows: number;
+  // Set on header-row cells while the filter row is on; "active" when the column has a filter.
+  filterState: "idle" | "active" | undefined;
   // Non-null only for the cell whose input is open.
   editValue: string | null;
   inputRef: Ref<HTMLInputElement>;
@@ -82,6 +85,7 @@ export const TableCell = memo(function TableCell({
   spill,
   spanCols,
   spanRows,
+  filterState,
   editValue,
   inputRef,
   onStartEdit,
@@ -134,7 +138,7 @@ export const TableCell = memo(function TableCell({
         borderRight: edgeCss(borderRight, "1px solid var(--border)"),
         borderBottom: edgeCss(borderBottom, "1px solid var(--border)"),
         boxSizing: "border-box",
-        padding: cellType === "dropdown" ? "0 18px 0 6px" : "0 6px",
+        padding: cellType === "dropdown" || filterState ? "0 18px 0 6px" : "0 6px",
         display: "flex",
         alignItems: V_ALIGN[cellStyle?.vAlign ?? "middle"],
         justifyContent: H_ALIGN[hAlign],
@@ -244,6 +248,26 @@ export const TableCell = memo(function TableCell({
         </span>
       ) : (
         display
+      )}
+      {filterState && (
+        <span
+          data-filter-button={col}
+          data-filter-active={filterState === "active" ? "true" : "false"}
+          title="Filter"
+          style={{
+            position: "absolute",
+            right: 2,
+            top: 0,
+            bottom: 0,
+            display: "flex",
+            alignItems: "center",
+            padding: "0 2px",
+            cursor: "pointer",
+            color: filterState === "active" ? "var(--primary)" : "var(--muted-foreground)",
+          }}
+        >
+          <Filter size={12} fill={filterState === "active" ? "currentColor" : "none"} aria-hidden="true" />
+        </span>
       )}
       {comment && (
         <span
