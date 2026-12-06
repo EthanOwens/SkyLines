@@ -9,7 +9,7 @@ import {
   useState,
   type KeyboardEvent as ReactKeyboardEvent,
 } from "react";
-import { HTMLContainer, stopEventPropagation, useEditor as useTldrawEditor, useIsEditing } from "@tldraw/tldraw";
+import { HTMLContainer, stopEventPropagation, useEditor as useTldrawEditor, useIsEditing, useToasts } from "@tldraw/tldraw";
 import { useAppStore, type TableDraft } from "@/stores/appStore";
 import { copyFor, rememberCopy } from "@/lib/tables/clipSource";
 import { blockFromTsv, buildCopyHtml, parseClipboardHtml, type ClipBlock } from "@/lib/tables/clipboard";
@@ -45,6 +45,8 @@ import {
   setBorders,
   setCellType,
   setCellValue,
+  setLinesHidden,
+  sortSelection,
   setNumberFormat,
   stepDecimals,
   toggleCheckboxes,
@@ -66,6 +68,7 @@ import { startDragSelect, startMove, startResize, type MoveDrop } from "./gridDr
 import { useTableSelection } from "./useTableSelection";
 
 const NO_MERGES: Merge[] = [];
+const NO_HIDDEN: number[] = [];
 
 function styleShortcut(e: ReactKeyboardEvent) {
   if (!(e.ctrlKey || e.metaKey) || e.altKey) return null;
@@ -105,6 +108,19 @@ export function TableShapeComponent({ shape }: { shape: TableShape }) {
   }, [volatile]);
   const displayCell = getCellDisplay(cells, cols, rows);
   const merges = shape.props.settings.merges ?? NO_MERGES;
+  const hiddenRowList = shape.props.settings.hiddenRows ?? NO_HIDDEN;
+  const hiddenColList = shape.props.settings.hiddenCols ?? NO_HIDDEN;
+  const hiddenRows = useMemo(() => new Set(hiddenRowList), [hiddenRowList]);
+  const hiddenCols = useMemo(() => new Set(hiddenColList), [hiddenColList]);
+  const { addToast } = useToasts();
+  useEffect(() => {
+    const onNotice = (e: Event) => {
+      const { shapeId, title } = (e as CustomEvent<{ shapeId: string; title: string }>).detail;
+      if (shapeId === shape.id) addToast({ title, severity: "warning" });
+    };
+    window.addEventListener("table-notice", onNotice);
+    return () => window.removeEventListener("table-notice", onNotice);
+  }, [addToast, shape.id]);
   const rules = useMemo(() => parseRules(shape.props.settings.conditional), [shape.props.settings.conditional]);
 
   const sel = useTableSelection(shape.id, cols, rows, isEditing, merges);
@@ -188,7 +204,12 @@ export function TableShapeComponent({ shape }: { shape: TableShape }) {
     const m = mergeAt(merges, from.col, from.row);
     const col = dx > 0 ? (m?.c1 ?? from.col) + 1 : dx < 0 ? (m?.c0 ?? from.col) - 1 : from.col;
     const row = dy > 0 ? (m?.r1 ?? from.row) + 1 : dy < 0 ? (m?.r0 ?? from.row) - 1 : from.row;
-    return clamp({ col, row });
+    const target = { col, row };
+    // Hidden lines are skipped; at the edge the cursor stays put.
+    while (hiddenCols.has(target.col) && dx !== 0) target.col += dx;
+    while (hiddenRows.has(target.row) && dy !== 0) target.row += dy;
+    if (target.col < 0 || target.row < 0 || target.col >= cols || target.row >= rows) return from;
+    return clamp(target);
   }
 
   function typeAt(pos: Pos): CellType {
@@ -271,8 +292,11 @@ export function TableShapeComponent({ shape }: { shape: TableShape }) {
   // formatted table as HTML, and the block the right-click Paste can reuse.
   function copiedData(cut: boolean) {
     const axis = multi?.axis;
-    const rowIdx = axis === "row" ? selectedIndices("row") : axis === "col" ? span(0, rows - 1) : span(range.r0, range.r1);
-    const colIdx = axis === "col" ? selectedIndices("col") : axis === "row" ? span(0, cols - 1) : span(range.c0, range.c1);
+    const rowAll = axis === "row" ? selectedIndices("row") : axis === "col" ? span(0, rows - 1) : span(range.r0, range.r1);
+    const colAll = axis === "col" ? selectedIndices("col") : axis === "row" ? span(0, cols - 1) : span(range.c0, range.c1);
+    const rowIdx = rowAll.filter((r) => !hiddenRows.has(r));
+    const colIdx = colAll.filter((c) => !hiddenCols.has(c));
+    if (!rowIdx.length || !colIdx.length) return { text: "", html: "" };
     const source = { origin: { col: colIdx[0], row: rowIdx[0] }, cut };
     const shown: Record<string, string> = {};
     const grid = rowIdx.map((r) =>
@@ -420,6 +444,16 @@ export function TableShapeComponent({ shape }: { shape: TableShape }) {
         startResize(editor, shape.id, e, handle);
         return;
       }
+    }
+    const marker = target.closest<HTMLElement>("[data-unhide]");
+    if (marker) {
+      if (e.button !== 0) return;
+      const axis = marker.dataset.unhide as Axis;
+      const from = Number(marker.dataset.from);
+      const to = Number(marker.dataset.to);
+      setLinesHidden(editor, shape.id, axis, span(from, to), false);
+      gridRef.current?.focus();
+      return;
     }
     if (pointAt(e, cell, header)) return;
     if (header) {
@@ -700,6 +734,33 @@ export function TableShapeComponent({ shape }: { shape: TableShape }) {
       ],
     },
     { label: "Clear", run: () => clearRanges(editor, shape.id, allRanges) },
+    ...(showRows
+      ? [
+          {
+            label: rowCount > 1 ? "Hide rows" : "Hide row",
+            run: () => setLinesHidden(editor, shape.id, "row", selectedIndices("row"), true),
+          },
+        ]
+      : []),
+    ...(showCols
+      ? [
+          {
+            label: colCount > 1 ? "Hide columns" : "Hide column",
+            run: () => setLinesHidden(editor, shape.id, "col", selectedIndices("col"), true),
+          },
+        ]
+      : []),
+    ...(showCols
+      ? [
+          {
+            label: "Sort",
+            children: [
+              { label: "Sort ascending", run: () => sortSelection(editor, shape.id, "asc") },
+              { label: "Sort descending", run: () => sortSelection(editor, shape.id, "desc") },
+            ],
+          },
+        ]
+      : []),
     cellTypeMenu,
     ...(anchorType === "dropdown"
       ? [
@@ -832,8 +893,8 @@ export function TableShapeComponent({ shape }: { shape: TableShape }) {
           width: shape.props.w,
           height: shape.props.h,
           display: "grid",
-          gridTemplateColumns: `${TABLE_GUTTER_WIDTH}px ${colWidths.map((w) => `${w}px`).join(" ")}`,
-          gridTemplateRows: `${TABLE_HEADER_HEIGHT}px ${rowHeights.map((h) => `${h}px`).join(" ")}`,
+          gridTemplateColumns: `${TABLE_GUTTER_WIDTH}px ${colWidths.filter((_, c) => !hiddenCols.has(c)).map((w) => `${w}px`).join(" ")}`,
+          gridTemplateRows: `${TABLE_HEADER_HEIGHT}px ${rowHeights.filter((_, r) => !hiddenRows.has(r)).map((h) => `${h}px`).join(" ")}`,
           pointerEvents: "all",
           position: "relative",
           background: "var(--background)",
@@ -878,6 +939,8 @@ export function TableShapeComponent({ shape }: { shape: TableShape }) {
           styles={styles}
           settings={shape.props.settings}
           merges={merges}
+          hiddenRows={hiddenRows}
+          hiddenCols={hiddenCols}
           selected={selected}
           inSelection={inSelection}
           editingCell={editingCell}

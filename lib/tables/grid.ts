@@ -5,6 +5,7 @@ import { cellKey, createCellDisplay, parseCellKey, rewriteFormulaRefs, usesVolat
 import { deleteRuleLines, insertRuleLines, moveRuleLines, type ConditionalRule } from "./conditional.ts";
 import { deleteMerges, insertMerges, mergeAt, moveMerges, type Merge } from "./merges.ts";
 import { deleteColumnTypes, insertColumnTypes, moveColumnTypes, type ColumnTypes } from "./cellType.ts";
+import { deleteHidden, insertHidden, moveHidden } from "./hidden.ts";
 import type { CellStyle } from "./styles.ts";
 
 export const TABLE_GUTTER_WIDTH = 36;
@@ -32,6 +33,9 @@ export type Grid = {
   conditional?: ConditionalRule[];
   // Mirrors settings.columnTypes, keyed by column index.
   columnTypes?: ColumnTypes;
+  // Mirror settings.hiddenRows / hiddenCols; hidden lines take no space in w and h.
+  hiddenRows?: number[];
+  hiddenCols?: number[];
 };
 export type GridWithSize = Grid & { w: number; h: number };
 
@@ -47,19 +51,23 @@ export function span(from: number, to: number) {
 }
 
 export function withSize(grid: Grid): GridWithSize {
+  const shown = (sizes: number[], hidden: number[] | undefined) =>
+    sum(hidden?.length ? sizes.filter((_, i) => !hidden.includes(i)) : sizes);
   return {
     ...grid,
-    w: TABLE_GUTTER_WIDTH + sum(grid.colWidths),
-    h: TABLE_HEADER_HEIGHT + sum(grid.rowHeights),
+    w: TABLE_GUTTER_WIDTH + shown(grid.colWidths, grid.hiddenCols),
+    h: TABLE_HEADER_HEIGHT + shown(grid.rowHeights, grid.hiddenRows),
   };
 }
 
-function remapCells(grid: Grid, map: (pos: Pos) => Pos | null) {
+function remapCells(grid: Grid, map: (pos: Pos) => Pos | null, keepRanges = false) {
+  // A sort reorders cells but not the cells a range covers, so range endpoints stay put.
+  const refMap = (p: Pos & { inRange: boolean }) => (keepRanges && p.inRange ? { col: p.col, row: p.row } : map(p));
   const cells: Record<string, string> = {};
   for (const [key, value] of Object.entries(grid.cells)) {
     const pos = parseCellKey(key);
     const moved = pos && map(pos);
-    if (moved) cells[cellKey(moved.col, moved.row)] = rewriteFormulaRefs(value, map);
+    if (moved) cells[cellKey(moved.col, moved.row)] = rewriteFormulaRefs(value, refMap);
   }
   // Styles move with their cells; an unchanged entry keeps its identity for memoized cells.
   const styles: Record<string, CellStyle> = {};
@@ -69,6 +77,18 @@ function remapCells(grid: Grid, map: (pos: Pos) => Pos | null) {
     if (moved) styles[cellKey(moved.col, moved.row)] = value;
   }
   return { cells, styles };
+}
+
+// The grid with its sizes along `axis` replaced and everything else already remapped.
+function assemble(grid: Grid, axis: Axis, sizes: number[], rest: Pick<Grid, "cells" | "styles"> & Partial<Grid>): GridWithSize {
+  const next: Grid = {
+    colWidths: axis === "col" ? sizes : grid.colWidths,
+    rowHeights: axis === "row" ? sizes : grid.rowHeights,
+    ...(grid.hiddenRows && { hiddenRows: grid.hiddenRows }),
+    ...(grid.hiddenCols && { hiddenCols: grid.hiddenCols }),
+    ...rest,
+  };
+  return withSize(next);
 }
 
 export function insertLines(grid: Grid, axis: Axis, at: number, count: number): GridWithSize {
@@ -83,11 +103,15 @@ export function insertLines(grid: Grid, axis: Axis, at: number, count: number): 
   const merges = grid.merges && insertMerges(grid.merges, axis, at, count);
   const conditional = grid.conditional && insertRuleLines(grid.conditional, axis, at, count);
   const columnTypes = axis === "col" && grid.columnTypes ? insertColumnTypes(grid.columnTypes, at, count) : grid.columnTypes;
-  return withSize(
-    axis === "col"
-      ? { colWidths: nextSizes, rowHeights: grid.rowHeights, cells, styles, merges, conditional, columnTypes }
-      : { colWidths: grid.colWidths, rowHeights: nextSizes, cells, styles, merges, conditional, columnTypes },
-  );
+  const hidden = hiddenFor(grid, axis);
+  return assemble(grid, axis, nextSizes, {
+    cells,
+    styles,
+    merges,
+    conditional,
+    columnTypes,
+    ...hiddenPatch(axis, hidden && insertHidden(hidden, at, count)),
+  });
 }
 
 // Returns null when it would remove every line on the axis.
@@ -105,11 +129,50 @@ export function deleteLines(grid: Grid, axis: Axis, start: number, end: number):
   const merges = grid.merges && deleteMerges(grid.merges, axis, start, end);
   const conditional = grid.conditional && deleteRuleLines(grid.conditional, axis, start, end);
   const columnTypes = axis === "col" && grid.columnTypes ? deleteColumnTypes(grid.columnTypes, start, end) : grid.columnTypes;
-  return withSize(
-    axis === "col"
-      ? { colWidths: nextSizes, rowHeights: grid.rowHeights, cells, styles, merges, conditional, columnTypes }
-      : { colWidths: grid.colWidths, rowHeights: nextSizes, cells, styles, merges, conditional, columnTypes },
-  );
+  const hidden = hiddenFor(grid, axis);
+  return assemble(grid, axis, nextSizes, {
+    cells,
+    styles,
+    merges,
+    conditional,
+    columnTypes,
+    ...hiddenPatch(axis, hidden && deleteHidden(hidden, start, end)),
+  });
+}
+
+function hiddenFor(grid: Grid, axis: Axis) {
+  return axis === "col" ? grid.hiddenCols : grid.hiddenRows;
+}
+
+function hiddenPatch(axis: Axis, hidden: number[] | undefined): Partial<Grid> {
+  if (!hidden) return {};
+  return axis === "col" ? { hiddenCols: hidden } : { hiddenRows: hidden };
+}
+
+// Reorders the lines: `order[i]` is the old index of the line that ends up at position i.
+// Cells, styles, sizes, formula references and the index-keyed settings all follow.
+export function permuteLines(grid: Grid, axis: Axis, order: number[], keepRanges = false): GridWithSize {
+  const sizes = axis === "col" ? grid.colWidths : grid.rowHeights;
+  const newIndex: number[] = [];
+  order.forEach((old, i) => (newIndex[old] = i));
+  const nextSizes = order.map((i) => sizes[i]);
+  const { cells, styles } = remapCells(grid, (p) => {
+    if (axis === "col") return { col: newIndex[p.col] ?? p.col, row: p.row };
+    return { col: p.col, row: newIndex[p.row] ?? p.row };
+  }, keepRanges);
+  const merges = grid.merges && moveMerges(grid.merges, axis, (i) => newIndex[i] ?? i);
+  const conditional = keepRanges ? grid.conditional : grid.conditional && moveRuleLines(grid.conditional, axis, (i) => newIndex[i] ?? i);
+  const columnTypes =
+    axis === "col" && grid.columnTypes ? moveColumnTypes(grid.columnTypes, (i) => newIndex[i] ?? i) : grid.columnTypes;
+  const hidden = hiddenFor(grid, axis);
+  return assemble(grid, axis, nextSizes, {
+    cells,
+    styles,
+    merges,
+    conditional,
+    columnTypes,
+    ...hiddenPatch(axis, hidden && moveHidden(hidden, (i) => newIndex[i] ?? i)),
+  });
 }
 
 // Moves lines start..end so the block begins at index `to` among the remaining lines.
@@ -118,23 +181,7 @@ export function moveLines(grid: Grid, axis: Axis, start: number, end: number, to
   const indices = sizes.map((_, i) => i);
   const remaining = indices.filter((i) => i < start || i > end);
   const block = indices.filter((i) => i >= start && i <= end);
-  const order = [...remaining.slice(0, to), ...block, ...remaining.slice(to)];
-  const newIndex: number[] = [];
-  order.forEach((old, i) => (newIndex[old] = i));
-  const nextSizes = order.map((i) => sizes[i]);
-  const { cells, styles } = remapCells(grid, (p) => {
-    if (axis === "col") return { col: newIndex[p.col] ?? p.col, row: p.row };
-    return { col: p.col, row: newIndex[p.row] ?? p.row };
-  });
-  const merges = grid.merges && moveMerges(grid.merges, axis, (i) => newIndex[i] ?? i);
-  const conditional = grid.conditional && moveRuleLines(grid.conditional, axis, (i) => newIndex[i] ?? i);
-  const columnTypes =
-    axis === "col" && grid.columnTypes ? moveColumnTypes(grid.columnTypes, (i) => newIndex[i] ?? i) : grid.columnTypes;
-  return withSize(
-    axis === "col"
-      ? { colWidths: nextSizes, rowHeights: grid.rowHeights, cells, styles, merges, conditional, columnTypes }
-      : { colWidths: grid.colWidths, rowHeights: nextSizes, cells, styles, merges, conditional, columnTypes },
-  );
+  return permuteLines(grid, axis, [...remaining.slice(0, to), ...block, ...remaining.slice(to)]);
 }
 
 // Tab-separated rows; values with tabs, quotes or newlines are quoted like Excel does.

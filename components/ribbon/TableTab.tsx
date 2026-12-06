@@ -50,8 +50,10 @@ import {
   selectionFor,
   setBorders,
   setCellType,
+  setLinesHidden,
   setNumberFormat,
   setTableStyle,
+  sortSelection,
   stepDecimals,
   tableGridElement,
   toggleStyle,
@@ -585,7 +587,42 @@ export function TableTab({ editor }: { editor: Editor }) {
         )}
       </Group>
       <GroupDivider />
-      <Group label="Data" />
+      <Group label="Data">
+        <LineDropdown
+          label="Sort"
+          shapeId={shapeId}
+          items={[
+            { label: "Sort ascending", run: act(() => sortSelection(editor, shapeId, "asc")), disabled: false },
+            { label: "Sort descending", run: act(() => sortSelection(editor, shapeId, "desc")), disabled: false },
+          ]}
+        />
+        <LineDropdown
+          label="Hide"
+          shapeId={shapeId}
+          items={[
+            {
+              label: "Hide rows",
+              run: act(() => setLinesHidden(editor, shapeId, "row", selectedIndices(sel.ranges, "row"), true)),
+              disabled: rowCount >= rows,
+            },
+            {
+              label: "Hide columns",
+              run: act(() => setLinesHidden(editor, shapeId, "col", selectedIndices(sel.ranges, "col"), true)),
+              disabled: colCount >= cols,
+            },
+            {
+              label: "Unhide rows",
+              run: act(() => setLinesHidden(editor, shapeId, "row", tableSettings.hiddenRows ?? [], false)),
+              disabled: !tableSettings.hiddenRows?.length,
+            },
+            {
+              label: "Unhide columns",
+              run: act(() => setLinesHidden(editor, shapeId, "col", tableSettings.hiddenCols ?? [], false)),
+              disabled: !tableSettings.hiddenCols?.length,
+            },
+          ]}
+        />
+      </Group>
       <GroupDivider />
       <Group label="Table">
         <LineDropdown

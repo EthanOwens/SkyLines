@@ -1,6 +1,6 @@
 // Run with: node scripts/test-formula.mjs
 import assert from "node:assert/strict";
-import { FUNCTION_LIST, createCellDisplay, cycleRefAt, rewriteFormulaRefs, shiftFormula,usesVolatileFunctions } from "../lib/tables/formula.ts";
+import { cellKey, FUNCTION_LIST, createCellDisplay, cycleRefAt, rewriteFormulaRefs, shiftFormula,usesVolatileFunctions } from "../lib/tables/formula.ts";
 import {
   applySuggestion,
   canPointAt,
@@ -10,6 +10,8 @@ import {
   summarizeSelection,
 } from "../lib/tables/formulaEdit.ts";
 import { deleteLines, getCellDisplay, insertLines, moveLines, toTsv } from "../lib/tables/grid.ts";
+import { compareValues, sortRowsBy, sortedRows } from "../lib/tables/sort.ts";
+import { deleteHidden, hiddenRuns, insertHidden, moveHidden, setHidden } from "../lib/tables/hidden.ts";
 import { cellLinkTarget, normalizeCellLink, normalizeComment } from "../lib/tables/link.ts";
 import {
   applyCellType,
@@ -733,6 +735,82 @@ assert.equal(sanitizeStyle("x"), undefined);
   assert.deepEqual(unlinked, { A1: { comment: "check" } });
   assert.ok(!("link" in unlinked.A1));
   assert.deepEqual(patchStyles(unlinked, [a1], { comment: undefined }), {});
+}
+
+{
+  // Comparator: numbers, then text (case-insensitive), then blanks, in both directions.
+  const sortWords = (values, dir) => sortedRows(0, values.length - 1, (r) => values[r], dir).map((r) => values[r]);
+  assert.deepEqual(sortWords(["b", "10", "", "A", "2", "c"], "asc"), ["2", "10", "A", "b", "c", ""]);
+  assert.deepEqual(sortWords(["b", "10", "", "A", "2", "c"], "desc"), ["10", "2", "c", "b", "A", ""]);
+  assert.equal(compareValues("a", "A"), 0);
+  assert.ok(compareValues("9", "10") < 0);
+  assert.ok(compareValues("x", "") < 0 && compareValues("x", "", "desc") < 0);
+  // Stable: equal keys keep their original order.
+  assert.deepEqual(sortedRows(0, 3, (r) => ["a", "A", "a", "B"][r], "asc"), [0, 1, 2, 3]);
+  assert.deepEqual(sortedRows(0, 3, (r) => ["a", "A", "a", "B"][r], "desc"), [3, 0, 1, 2]);
+
+  // Name/Qty header kept, c/3, a/1, b/2 sorted by column A; every cell, style, height and formula follows.
+  const sortGrid = {
+    colWidths: [100, 100, 100],
+    rowHeights: [28, 30, 32, 34, 28],
+    cells: { A1: "Name", B1: "Qty", A2: "c", B2: "3", A3: "a", B3: "1", A4: "b", B4: "2", C2: "=B3+B4", C5: "=SUM(B2:B4)", A5: "=A3" },
+    styles: { A3: { link: "https://example.com", comment: "x" }, B4: { bold: true } },
+    merges: [],
+    conditional: [],
+    columnTypes: {},
+  };
+  const display = (g) => getCellDisplay(g.cells, 3, 5);
+  const sorted = sortRowsBy(sortGrid, 1, 3, 0, "asc", (c, r) => display(sortGrid)(cellKey(c, r)));
+  assert.ok(sorted.ok);
+  const g = sorted.grid;
+  assert.deepEqual([g.cells.A1, g.cells.A2, g.cells.A3, g.cells.A4], ["Name", "a", "b", "c"]);
+  assert.deepEqual([g.cells.B2, g.cells.B3, g.cells.B4], ["1", "2", "3"]);
+  assert.deepEqual(g.rowHeights, [28, 32, 34, 30, 28]);
+  assert.deepEqual(g.styles, { A2: { link: "https://example.com", comment: "x" }, B3: { bold: true } });
+  // A formula follows the cell it points at, wherever it lives.
+  assert.equal(g.cells.C4, "=B2+B3");
+  assert.equal(g.cells.A5, "=A2");
+  assert.equal(g.cells.C5, "=SUM(B2:B4)");
+  assert.equal(display(g)("C4"), "3");
+
+  // Ranges keep their address, so a total over the sorted rows still covers them all.
+  const totals = { ...sortGrid, cells: { ...sortGrid.cells, B5: "=SUM(B2:B4)", D1: "=SUM(B3:B6)", D2: "=B2" } };
+  const totalSort = sortRowsBy(totals, 1, 3, 0, "asc", (c, r) => totals.cells[cellKey(c, r)] ?? "");
+  assert.equal(totalSort.grid.cells.B5, "=SUM(B2:B4)");
+  assert.equal(getCellDisplay(totalSort.grid.cells, 4, 5)("B5"), "6");
+  assert.equal(totalSort.grid.cells.D1, "=SUM(B3:B6)");
+  assert.equal(totalSort.grid.cells.D4, "=B4");
+  const ruled = { ...sortGrid, conditional: [{ id: "r", range: { c0: 1, c1: 1, r0: 1, r1: 3 }, kind: "gt", value: "1", style: {} }] };
+  const ruledSort = sortRowsBy(ruled, 1, 3, 0, "asc", (c, r) => ruled.cells[cellKey(c, r)] ?? "");
+  assert.deepEqual(ruledSort.grid.conditional[0].range, { c0: 1, c1: 1, r0: 1, r1: 3 });
+  // A manual move still rewrites range endpoints.
+  assert.equal(moveLines({ ...sortGrid, cells: { A1: "=SUM(B2:B3)" } }, "row", 1, 1, 2).cells.A1, "=SUM(B3:B2)");
+
+  // A merge crossing the sorted rows refuses; one outside them doesn't.
+  const merged = { ...sortGrid, merges: [{ c0: 0, c1: 1, r0: 2, r1: 2 }] };
+  assert.deepEqual(sortRowsBy(merged, 1, 3, 0, "asc", (c, r) => sortGrid.cells[cellKey(c, r)] ?? ""), { ok: false, reason: "merges" });
+  const outside = { ...sortGrid, merges: [{ c0: 0, c1: 1, r0: 0, r1: 0 }] };
+  assert.ok(sortRowsBy(outside, 1, 3, 0, "asc", (c, r) => sortGrid.cells[cellKey(c, r)] ?? "").ok);
+  // Already sorted: nothing to do.
+  assert.deepEqual(sortRowsBy(sortGrid, 0, 0, 0, "asc", () => ""), { ok: false, reason: "nothing" });
+
+  // Hidden indices follow insert, delete and move.
+  assert.deepEqual(insertHidden([1, 3], 2, 2), [1, 5]);
+  assert.deepEqual(deleteHidden([1, 3, 4], 3, 3), [1, 3]);
+  assert.deepEqual(deleteHidden([1, 3], 1, 2), [1]);
+  assert.deepEqual(moveHidden([0, 2], (i) => (i === 0 ? 2 : i === 2 ? 1 : i)), [1, 2]);
+  assert.deepEqual(hiddenRuns([5, 1, 2, 3]), [[1, 3], [5, 5]]);
+  assert.deepEqual(setHidden([1], [2, 9], true, 5), [1, 2, 9]);
+  assert.deepEqual(setHidden([1, 2], [1], false, 5), [2]);
+  const hid = { ...sortGrid, hiddenRows: [2], hiddenCols: [1] };
+  assert.deepEqual(insertLines(hid, "row", 0, 1).hiddenRows, [3]);
+  assert.deepEqual(deleteLines(hid, "col", 0, 0).hiddenCols, [0]);
+  assert.deepEqual(moveLines(hid, "row", 2, 2, 0).hiddenRows, [0]);
+  // Hidden lines take no space.
+  assert.equal(hid.hiddenRows && insertLines(hid, "row", 0, 0).h, 24 + 28 + 30 + 34 + 28);
+  assert.equal(insertLines(hid, "col", 0, 0).w, 36 + 100 + 100);
+  // Sorting carries the hidden rows with their rows.
+  assert.deepEqual(sortRowsBy({ ...sortGrid, hiddenRows: [2] }, 1, 3, 0, "asc", (c, r) => sortGrid.cells[cellKey(c, r)] ?? "").grid.hiddenRows, [1]);
 }
 
 console.log("formula tests passed");

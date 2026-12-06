@@ -31,7 +31,7 @@ export function startResize(
     const sizes = [...(axis === "col" ? current.props.colWidths : current.props.rowHeights)];
     sizes[index] = size;
     const next = withSize({
-      ...current.props,
+      ...gridOf(current.props),
       ...(axis === "col" ? { colWidths: sizes } : { rowHeights: sizes }),
     });
     editor.updateShape<TableShape>({
@@ -68,7 +68,11 @@ export type StartMoveArgs = {
 export function startMove({ editor, shapeId, e, handle, axis, start, end, setMoveDrop, onMoved }: StartMoveArgs) {
   const latest = editor.getShape<TableShape>(shapeId);
   if (!latest) return;
-  const sizes = axis === "col" ? latest.props.colWidths : latest.props.rowHeights;
+  const hidden = (axis === "col" ? latest.props.settings.hiddenCols : latest.props.settings.hiddenRows) ?? [];
+  // Hidden lines take no space on screen.
+  const sizes = (axis === "col" ? latest.props.colWidths : latest.props.rowHeights).map((size, i) =>
+    hidden.includes(i) ? 0 : size,
+  );
   const starts: number[] = [];
   sizes.reduce((acc, size, i) => ((starts[i] = acc), acc + size), 0);
   const blockCenter = starts[start] + sum(sizes.slice(start, end + 1)) / 2;

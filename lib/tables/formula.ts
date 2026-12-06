@@ -804,15 +804,19 @@ export function createCellDisplay(cells: CellMap, cols: number, rows: number) {
 // Rewrites cell references in a stored formula. `map` returns the new position, or
 // null when the referenced cell no longer exists (the reference becomes #REF!).
 // `$` markers are kept; `map` also sees which parts are pinned.
-export type RefPos = CellPos & { colAbs: boolean; rowAbs: boolean };
+export type RefPos = CellPos & { colAbs: boolean; rowAbs: boolean; inRange: boolean };
 
 export function rewriteFormulaRefs(text: string, map: (pos: RefPos) => CellPos | null): string {
   if (!text.startsWith("=")) return text;
   let out = "=";
   let last = 1;
-  for (const tok of tokenize(text.slice(1), true)) {
+  const tokens = tokenize(text.slice(1), true);
+  const isColon = (t: Token | undefined) => t?.t === "op" && t.v === ":";
+  for (const [i, tok] of tokens.entries()) {
     if (tok.t !== "ref") continue;
-    const moved = map(tok);
+    const inRange =
+      (isColon(tokens[i + 1]) && tokens[i + 2]?.t === "ref") || (isColon(tokens[i - 1]) && tokens[i - 2]?.t === "ref");
+    const moved = map({ ...tok, inRange });
     const label = moved ? `${tok.colAbs ? "$" : ""}${columnLabel(moved.col)}${tok.rowAbs ? "$" : ""}${moved.row + 1}` : "#REF!";
     out += text.slice(last, tok.s + 1) + label;
     last = tok.e + 1;

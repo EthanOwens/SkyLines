@@ -23,6 +23,8 @@ import {
   type Range,
 } from "./grid.ts";
 import { decimalsPatch } from "./format.ts";
+import { setHidden } from "./hidden.ts";
+import { sortRowsBy, type SortDir } from "./sort.ts";
 import { cellLinkTarget } from "./link.ts";
 import { cleanLists, dropListReferences, renameInCells, renameOption, replaceList } from "./lists.ts";
 import { addMerge, expandToMerges, hasHiddenContent, mergeAt, mergeTarget, removeMergesIn, type Merge } from "./merges.ts";
@@ -35,12 +37,21 @@ export function gridOf(props: TableShape["props"]): Grid {
     merges: props.settings.merges ?? [],
     conditional: parseRules(props.settings.conditional),
     columnTypes: props.settings.columnTypes ?? {},
+    hiddenRows: props.settings.hiddenRows ?? [],
+    hiddenCols: props.settings.hiddenCols ?? [],
   };
 }
 
 function settingsWith(
   settings: TableShape["props"]["settings"],
-  patch: { merges?: Merge[]; conditional?: ConditionalRule[]; columnTypes?: ColumnTypes; lists?: DropdownList[] },
+  patch: {
+    merges?: Merge[];
+    conditional?: ConditionalRule[];
+    columnTypes?: ColumnTypes;
+    lists?: DropdownList[];
+    hiddenRows?: number[];
+    hiddenCols?: number[];
+  },
 ) {
   const next: Record<string, unknown> = { ...settings };
   for (const [key, value] of Object.entries(patch)) {
@@ -56,13 +67,13 @@ function settingsWithMerges(settings: TableShape["props"]["settings"], merges: M
 }
 
 export function applyGrid(editor: Editor, shapeId: TLShapeId, next: GridWithSize, label: string) {
-  const { merges, conditional, columnTypes, ...props } = next;
+  const { merges, conditional, columnTypes, hiddenRows, hiddenCols, ...props } = next;
   const latest = editor.getShape<TableShape>(shapeId);
   editor.markHistoryStoppingPoint(label);
   editor.updateShape<TableShape>({
     id: shapeId,
     type: "table",
-    props: latest ? { ...props, settings: settingsWith(latest.props.settings, { merges, conditional, columnTypes }) } : props,
+    props: latest ? { ...props, settings: settingsWith(latest.props.settings, { merges, conditional, columnTypes, hiddenRows, hiddenCols }) } : props,
   });
 }
 
@@ -482,6 +493,57 @@ export function unmergeSelection(editor: Editor, shapeId: TLShapeId) {
     type: "table",
     props: { settings: settingsWithMerges(latest.props.settings, merges) },
   });
+}
+
+// Sorts the selected rows (or every row when one row or less is selected) by the anchor's
+// column, keeping the header row in place. Returns false when nothing was sorted.
+export function sortSelection(editor: Editor, shapeId: TLShapeId, dir: SortDir, col?: number) {
+  const sel = selectionFor(editor, shapeId);
+  const latest = editor.getShape<TableShape>(shapeId);
+  if (!sel || !latest) return false;
+  const { cells, colWidths, rowHeights, settings } = latest.props;
+  const several = sel.range.r1 > sel.range.r0;
+  let first = several ? sel.range.r0 : 0;
+  const last = several ? sel.range.r1 : rowHeights.length - 1;
+  if (settings.headerRow && first === 0) first = 1;
+  const display = getCellDisplay(cells, colWidths.length, rowHeights.length);
+  const result = sortRowsBy(gridOf(latest.props), first, last, col ?? sel.anchor.col, dir, (c, r) => display(cellKey(c, r)));
+  if (!result.ok) {
+    if (result.reason === "merges") {
+      notifyTable(shapeId, "Can't sort: merged cells cross the rows being sorted. Unmerge them first.");
+    }
+    return false;
+  }
+  applyGrid(editor, shapeId, result.grid, `sort table ${dir}`);
+  return true;
+}
+
+// Shown by the table's own component, which has access to tldraw's toasts.
+export function notifyTable(shapeId: TLShapeId, title: string) {
+  window.dispatchEvent(new CustomEvent("table-notice", { detail: { shapeId, title } }));
+}
+
+// Hides or unhides lines. Hiding never takes the last visible line.
+export function setLinesHidden(editor: Editor, shapeId: TLShapeId, axis: Axis, indices: number[], hide: boolean) {
+  const latest = editor.getShape<TableShape>(shapeId);
+  if (!latest) return false;
+  const { settings, colWidths, rowHeights } = latest.props;
+  const count = axis === "col" ? colWidths.length : rowHeights.length;
+  const current = (axis === "col" ? settings.hiddenCols : settings.hiddenRows) ?? [];
+  const next = setHidden(current, indices, hide, count);
+  if (next.length >= count || next.join() === current.join()) return false;
+  const grid = withSize({ ...gridOf(latest.props), ...(axis === "col" ? { hiddenCols: next } : { hiddenRows: next }) });
+  editor.markHistoryStoppingPoint(`${hide ? "hide" : "unhide"} table ${axis}`);
+  editor.updateShape<TableShape>({
+    id: shapeId,
+    type: "table",
+    props: {
+      w: grid.w,
+      h: grid.h,
+      settings: settingsWith(settings, axis === "col" ? { hiddenCols: next } : { hiddenRows: next }),
+    },
+  });
+  return true;
 }
 
 export function tableGridElement(shapeId: TLShapeId) {

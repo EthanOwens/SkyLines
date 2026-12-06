@@ -2,7 +2,7 @@ import type { KeyboardEvent as ReactKeyboardEvent, Ref, TouchEventHandler } from
 import { cellKey, columnLabel, type createCellDisplay } from "@/lib/tables/formula";
 import { conditionalStyle, type ConditionalRule } from "@/lib/tables/conditional";
 import { cellDisplay, isChecked, resolveCellType } from "@/lib/tables/cellType";
-import type { Pos } from "@/lib/tables/grid";
+import type { Axis, Pos } from "@/lib/tables/grid";
 import { cellListId, findList, optionFor } from "@/lib/tables/lists";
 import { mergeAt, type Merge } from "@/lib/tables/merges";
 import { tableStyleFor, type CellStyle, type TableSettings } from "@/lib/tables/styles";
@@ -33,6 +33,8 @@ type TableGridProps = {
   styles: Record<string, CellStyle>;
   settings: TableSettings;
   merges: Merge[];
+  hiddenRows: ReadonlySet<number>;
+  hiddenCols: ReadonlySet<number>;
   selected: Pos;
   inSelection: (pos: Pos) => boolean;
   editingCell: (Pos & { value: string }) | null;
@@ -46,6 +48,58 @@ type TableGridProps = {
   onEditBlur: (e: React.FocusEvent<HTMLInputElement>) => void;
 };
 
+const visibleCount = (hidden: ReadonlySet<number>, from: number, to: number) => {
+  let n = 0;
+  for (let i = from; i <= to; i++) if (!hidden.has(i)) n++;
+  return n;
+};
+
+// A small double line on the header beside a hidden run; pressing it unhides the run. A run at
+// the start sits on the first visible header's leading edge, any other on the previous header's trailing edge.
+function UnhideMarkers({ axis, index, hidden }: { axis: Axis; index: number; hidden: ReadonlySet<number> }) {
+  const runs: { from: number; to: number; edge: "start" | "end" }[] = [];
+  if (hidden.has(index + 1)) {
+    let to = index + 1;
+    while (hidden.has(to + 1)) to++;
+    runs.push({ from: index + 1, to, edge: "end" });
+  }
+  if (index > 0 && Array.from({ length: index }, (_, i) => hidden.has(i)).every(Boolean)) {
+    runs.push({ from: 0, to: index - 1, edge: "start" });
+  }
+  const vertical = axis === "col";
+  const line = "1px solid var(--muted-foreground)";
+  return runs.map((run) => (
+    <div
+      key={run.edge}
+      data-unhide={axis}
+      data-from={run.from}
+      data-to={run.to}
+      title={`Show hidden ${vertical ? "columns" : "rows"}`}
+      style={{
+        position: "absolute",
+        zIndex: 3,
+        cursor: "pointer",
+        display: "flex",
+        alignItems: "center",
+        justifyContent: "center",
+        ...(vertical
+          ? { top: 0, height: "100%", width: 8, [run.edge === "end" ? "right" : "left"]: -4 }
+          : { left: 0, width: "100%", height: 8, [run.edge === "end" ? "bottom" : "top"]: -4 }),
+      }}
+    >
+      <div
+        style={{
+          boxSizing: "border-box",
+          background: "var(--background)",
+          ...(vertical
+            ? { width: 5, height: 12, borderLeft: line, borderRight: line }
+            : { height: 5, width: 12, borderTop: line, borderBottom: line }),
+        }}
+      />
+    </div>
+  ));
+}
+
 // Headers and cells. The wrapper is display:contents so they stay direct children of the CSS grid.
 export function TableGrid({
   colWidths,
@@ -57,6 +111,8 @@ export function TableGrid({
   styles,
   settings,
   merges,
+  hiddenRows,
+  hiddenCols,
   selected,
   inSelection,
   editingCell,
@@ -75,6 +131,7 @@ export function TableGrid({
     if (style?.wrap || (style?.hAlign ?? "left") !== "left" || displayCell(cellKey(c, r)) === "") return 0;
     let extra = 0;
     for (let n = last + 1; n < colWidths.length; n++) {
+      if (hiddenCols.has(n)) continue;
       if (
         displayCell(cellKey(n, r)) !== "" ||
         mergeAt(merges, n, r) ||
@@ -88,9 +145,10 @@ export function TableGrid({
   };
   return (
     <div style={{ display: "contents" }} onPointerDownCapture={onPointerDownCapture} onTouchEndCapture={onTouchEndCapture}>
-      {colWidths.map((_, c) => (
+      {colWidths.map((_, c) => hiddenCols.has(c) ? null : (
         <div key={`h${c}`} data-header="col" data-index={c} style={{ ...gutterStyle, position: "relative" }}>
           {columnLabel(c)}
+          <UnhideMarkers axis="col" index={c} hidden={hiddenCols} />
           {isEditing && (
             <div
               data-resize="col"
@@ -100,10 +158,11 @@ export function TableGrid({
           )}
         </div>
       ))}
-      {rowHeights.map((_, r) => (
+      {rowHeights.map((_, r) => hiddenRows.has(r) ? null : (
         <div key={`r${r}`} style={{ display: "contents" }}>
           <div data-header="row" data-index={r} style={{ ...gutterStyle, position: "relative" }}>
             {r + 1}
+            <UnhideMarkers axis="row" index={r} hidden={hiddenRows} />
             {isEditing && (
               <div
                 data-resize="row"
@@ -113,6 +172,7 @@ export function TableGrid({
             )}
           </div>
           {colWidths.map((_, c) => {
+            if (hiddenCols.has(c)) return null;
             const merge = mergeAt(merges, c, r);
             // The merged cell is rendered once, at its top-left, spanning the covered cells.
             if (merge && (merge.c0 !== c || merge.r0 !== r)) return null;
@@ -149,8 +209,8 @@ export function TableGrid({
                 borderBottom={bottom}
                 borderLeft={c === 0 ? style?.border?.left : undefined}
                 spill={type === "checkbox" || type === "dropdown" ? 0 : spillFor(c, lastCol, r, style)}
-                spanCols={lastCol - c + 1}
-                spanRows={lastRow - r + 1}
+                spanCols={visibleCount(hiddenCols, c, lastCol)}
+                spanRows={visibleCount(hiddenRows, r, lastRow)}
                 isSelected={isEditing && selected.col === c && selected.row === r}
                 inRange={isEditing && inSelection({ col: c, row: r })}
                 editValue={editingCell?.col === c && editingCell.row === r ? editingCell.value : null}

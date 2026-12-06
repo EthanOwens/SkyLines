@@ -484,7 +484,7 @@ Test steps:
 
 ### T20 Sort and hide rows and columns
 
-Status: todo
+Status: done
 Depends on: T9
 Tester: yes, row order and hidden lines are observable
 
@@ -636,3 +636,4 @@ Test steps:
 - [x] T17 Checkbox and date cells
 - [x] T18 Dropdown cells with editable option lists
 - [x] T19 Links and comments in cells
+- [x] T20 Sort and hide rows and columns
