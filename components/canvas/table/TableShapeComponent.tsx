@@ -56,6 +56,7 @@ import {
   toggleStyle,
   toggleWrap,
   unmergeSelection,
+  takePendingNotice,
 } from "@/lib/tables/actions";
 import { mergeAt, mergeTarget, removeMergesIn, type Merge } from "@/lib/tables/merges";
 import { NOTE_COLOR_SLOTS, getNotePaletteSize, noteColorVar } from "@/lib/colors/noteColors";
@@ -128,6 +129,8 @@ export function TableShapeComponent({ shape }: { shape: TableShape }) {
       if (shapeId === shape.id) addToast({ title, severity: "warning" });
     };
     window.addEventListener("table-notice", onNotice);
+    const pending = takePendingNotice(shape.id);
+    if (pending) addToast({ title: pending, severity: "warning" });
     return () => window.removeEventListener("table-notice", onNotice);
   }, [addToast, shape.id]);
   const rules = useMemo(() => parseRules(shape.props.settings.conditional), [shape.props.settings.conditional]);

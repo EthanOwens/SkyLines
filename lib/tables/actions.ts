@@ -1,15 +1,18 @@
 // Table mutations that take the tldraw editor and a shape id, so the table UI and the
 // ribbon share them. Each one is a single undoable history step.
 
-import type { Editor, TLShapeId } from "@tldraw/tldraw";
+import { createShapeId, type Editor, type TLShapeId } from "@tldraw/tldraw";
 import type { TableShape } from "@/components/canvas/TableShape";
 import { useAppStore } from "@/stores/appStore";
-import { applyCellType, cleanColumnTypes, toggledCheckbox, type ColumnTypes } from "./cellType.ts";
+import { applyCellType, cellDisplay, cleanColumnTypes, resolveCellType, toggledCheckbox, type ColumnTypes } from "./cellType.ts";
 import { pasteOffset, type ClipBlock } from "./clipboard.ts";
 import { cleanRules, parseRules, type ConditionalRule } from "./conditional.ts";
 import { fillRange, fillTarget, type FillPlan } from "./fill.ts";
+import { csvFileName, parseCsv, toCsv } from "./csv.ts";
 import { cellKey, shiftFormula } from "./formula.ts";
 import {
+  DEFAULT_COL_WIDTH,
+  DEFAULT_ROW_HEIGHT,
   MAX_COLUMNS,
   MAX_ROWS,
   deleteLines,
@@ -567,6 +570,15 @@ export function sortSelection(editor: Editor, shapeId: TLShapeId, dir: SortDir, 
   return true;
 }
 
+// Notices raised before the shape's component mounted; it shows them on mount.
+const pendingNotices = new Map<string, string>();
+
+export function takePendingNotice(shapeId: TLShapeId): string | undefined {
+  const title = pendingNotices.get(shapeId);
+  pendingNotices.delete(shapeId);
+  return title;
+}
+
 // Shown by the table's own component, which has access to tldraw's toasts.
 export function notifyTable(shapeId: TLShapeId, title: string) {
   window.dispatchEvent(new CustomEvent("table-notice", { detail: { shapeId, title } }));
@@ -636,4 +648,89 @@ export function tableGridElement(shapeId: TLShapeId) {
 
 export function focusTableGrid(shapeId: TLShapeId) {
   tableGridElement(shapeId)?.focus();
+}
+
+// Creates a table from CSV text at the viewport centre, truncated to the table limits.
+export function importCsvTable(editor: Editor, text: string): TLShapeId | null {
+  const parsed = parseCsv(text);
+  if (!parsed.length || !parsed[0].length) return null;
+  const rowCount = Math.min(parsed.length, MAX_ROWS);
+  const colCount = Math.min(parsed[0].length, MAX_COLUMNS);
+  const cells: Record<string, string> = {};
+  for (let r = 0; r < rowCount; r++) {
+    for (let c = 0; c < colCount; c++) if (parsed[r][c]) cells[cellKey(c, r)] = parsed[r][c];
+  }
+  const { w, h } = withSize({
+    colWidths: Array<number>(colCount).fill(DEFAULT_COL_WIDTH),
+    rowHeights: Array<number>(rowCount).fill(DEFAULT_ROW_HEIGHT),
+    cells: {},
+    styles: {},
+  });
+  const id = createShapeId();
+  const center = editor.getViewportPageBounds().center;
+  editor.markHistoryStoppingPoint("import csv");
+  editor.createShape<TableShape>({
+    id,
+    type: "table",
+    x: center.x - w / 2,
+    y: center.y - h / 2,
+    props: {
+      w,
+      h,
+      colWidths: Array<number>(colCount).fill(DEFAULT_COL_WIDTH),
+      rowHeights: Array<number>(rowCount).fill(DEFAULT_ROW_HEIGHT),
+      cells,
+      styles: {},
+      settings: {},
+    },
+  });
+  editor.select(id);
+  if (rowCount < parsed.length || colCount < parsed[0].length) {
+    pendingNotices.set(id, `Imported only the first ${rowCount} rows and ${colCount} columns; the rest was dropped.`);
+  }
+  return id;
+}
+
+// The shown rows and columns as CSV, with each cell's displayed value. Hidden and filtered-out
+// lines are left out, like copy.
+export function tableToCsv(props: TableShape["props"]): string {
+  const { cells, styles, colWidths, rowHeights, settings } = props;
+  const display = getCellDisplay(cells, colWidths.length, rowHeights.length);
+  const hiddenRows = new Set([...(settings.hiddenRows ?? []), ...(settings.filteredRows ?? [])]);
+  const hiddenCols = new Set(settings.hiddenCols ?? []);
+  const merges = settings.merges ?? [];
+  const rows: string[][] = [];
+  for (let r = 0; r < rowHeights.length; r++) {
+    if (hiddenRows.has(r)) continue;
+    const row: string[] = [];
+    for (let c = 0; c < colWidths.length; c++) {
+      if (hiddenCols.has(c)) continue;
+      const key = cellKey(c, r);
+      const m = mergeAt(merges, c, r);
+      const raw = m && (m.c0 !== c || m.r0 !== r) ? "" : (cells[key] ?? "");
+      const type = resolveCellType(styles[key], settings.columnTypes, settings.headerRow, c, r);
+      row.push(raw === "" ? "" : cellDisplay(raw, display(key), styles[key], type));
+    }
+    rows.push(row);
+  }
+  return toCsv(rows);
+}
+
+export async function exportCsvTable(editor: Editor, shapeId: TLShapeId) {
+  const shape = editor.getShape<TableShape>(shapeId);
+  if (!shape) return;
+  try {
+    const { save } = await import("@tauri-apps/plugin-dialog");
+    const path = await save({
+      defaultPath: csvFileName(shape.props.settings.name),
+      filters: [{ name: "CSV", extensions: ["csv"] }],
+    });
+    if (!path) return;
+    const { writeTextFile } = await import("@tauri-apps/plugin-fs");
+    // The BOM lets Excel read non-ASCII text as UTF-8.
+    await writeTextFile(path, "﻿" + tableToCsv(shape.props));
+  } catch (err) {
+    console.error("CSV export failed", err);
+    notifyTable(shapeId, `Couldn't export CSV: ${err instanceof Error ? err.message : String(err)}`);
+  }
 }

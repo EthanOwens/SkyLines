@@ -10,6 +10,7 @@ import {
   summarizeSelection,
 } from "../lib/tables/formulaEdit.ts";
 import { deleteLines, getCellDisplay, insertLines, moveLines, toTsv } from "../lib/tables/grid.ts";
+import { csvFileName, detectDelimiter, parseCsv, toCsv } from "../lib/tables/csv.ts";
 import { extendLine, fillRange } from "../lib/tables/fill.ts";
 import { compareValues, sortRowsBy, sortedRows } from "../lib/tables/sort.ts";
 import {
@@ -960,5 +961,25 @@ assert.equal(sanitizeStyle("x"), undefined);
   });
   assert.deepEqual(skip.cells, { A1: "1", A2: "2", A3: "3", A5: "4" });
 }
+
+// CSV
+assert.deepEqual(parseCsv('name,qty\n"a, b",1\n"c\nd",2'), [["name", "qty"], ["a, b", "1"], ["c\nd", "2"]]);
+assert.deepEqual(parseCsv('a,"say ""hi"""\r\nb,c\r\n'), [["a", 'say "hi"'], ["b", "c"]]);
+assert.deepEqual(parseCsv("a;b;c\n1;2,5;3"), [["a", "b", "c"], ["1", "2,5", "3"]]);
+assert.equal(detectDelimiter('"a;b",c;d,e,f'), ",");
+assert.equal(detectDelimiter("a\tb\tc"), "\t");
+assert.deepEqual(parseCsv("﻿x,y\n1,2\n"), [["x", "y"], ["1", "2"]]);
+assert.deepEqual(parseCsv("a,b,c\n1\n1,2,3,4"), [["a", "b", "c", ""], ["1", "", "", ""], ["1", "2", "3", "4"]]);
+assert.deepEqual(parseCsv("a,,\n,,"), [["a", "", ""], ["", "", ""]]);
+assert.deepEqual(parseCsv(""), []);
+assert.equal(toCsv([["a", "b,c"], ['q"r', "x\ny"]]), 'a,"b,c"\r\n"q""r","x\ny"\r\n');
+for (const rows of [
+  [["name", "qty"], ["a, b", "1"], ["c\nd", "2"]],
+  [['"quoted"', "", "tab\there"], ["x\r\ny", "plain", ";semi"]],
+]) {
+  assert.deepEqual(parseCsv(toCsv(rows)), rows);
+}
+assert.equal(csvFileName(undefined), "table.csv");
+assert.equal(csvFileName("Q1: a/b?"), "Q1 ab.csv");
 
 console.log("formula tests passed");

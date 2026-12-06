@@ -32,6 +32,7 @@
     "sql:allow-execute",
     "sql:allow-select",
     "shell:allow-open",
+    "dialog:allow-save",
     "core:webview:allow-create-webview-window",
     "core:window:allow-set-focus",
     "global-shortcut:allow-register",

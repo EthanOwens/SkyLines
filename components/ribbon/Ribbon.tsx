@@ -20,6 +20,7 @@ import {
   type TLDefaultSizeStyle,
 } from "@tldraw/tldraw";
 import { resumeEditingWithRichTextTool, switchToToolExplicitly } from "@/components/canvas/RichTextTool";
+import { importCsvTable } from "@/lib/tables/actions";
 import { CellLinkDialog } from "@/components/canvas/table/CellLinkDialog";
 import { DropdownListDialog } from "./DropdownListDialog";
 import { TableMergeConfirm } from "./TableMergeConfirm";
@@ -36,6 +37,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import {
+  FileUp,
   Image as ImageIcon,
   Link as LinkIcon,
   MousePointer2,
@@ -133,6 +135,7 @@ function InsertTab() {
   const requestLinkDialog = useAppStore((s) => s.requestLinkDialog);
   const activeTable = useAppStore((s) => s.activeTable);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const csvInputRef = useRef<HTMLInputElement>(null);
 
   const liveState = useEditorState({
     editor: activeEditor,
@@ -153,6 +156,13 @@ function InsertTab() {
     };
     reader.readAsDataURL(file);
     e.target.value = "";
+  }
+
+  async function importCsv(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file || !activeCanvasEditor) return;
+    importCsvTable(activeCanvasEditor, await file.text());
   }
 
   function setLink() {
@@ -179,6 +189,21 @@ function InsertTab() {
       >
         <TableIcon className="h-3.5 w-3.5" />
       </FormatBtn>
+      <FormatBtn
+        tip={activeCanvasEditor ? "Import CSV" : "Open a canvas page"}
+        disabled={!activeCanvasEditor}
+        onClick={() => csvInputRef.current?.click()}
+      >
+        <FileUp className="h-3.5 w-3.5" />
+      </FormatBtn>
+      <input
+        ref={csvInputRef}
+        type="file"
+        accept=".csv,.tsv,.txt,text/csv,text/plain"
+        className="hidden"
+        data-csv-import=""
+        onChange={importCsv}
+      />
 
       <Separator orientation="vertical" className="mx-1 h-5" />
 

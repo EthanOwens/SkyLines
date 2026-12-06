@@ -13,6 +13,7 @@ import {
   Bold,
   ChevronDown,
   Eraser,
+  FileDown,
   Filter,
   Italic,
   List,
@@ -44,6 +45,7 @@ import {
   applyStyle,
   clearSelection,
   deleteAtSelection,
+  exportCsvTable,
   focusTableGrid,
   insertAtSelection,
   mergeSelection,
@@ -631,6 +633,9 @@ export function TableTab({ editor }: { editor: Editor }) {
           onPress={act(() => setFilterOn(editor, shapeId, !tableSettings.filterOn))}
         >
           <Filter className="h-3.5 w-3.5" />
+        </FormatButton>
+        <FormatButton field="exportCsv" label="Export CSV" active={false} onPress={() => void exportCsvTable(editor, shapeId)}>
+          <FileDown className="h-3.5 w-3.5" />
         </FormatButton>
       </Group>
       <GroupDivider />

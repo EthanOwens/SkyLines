@@ -548,7 +548,7 @@ Test steps:
 
 ### T23 Import and export CSV
 
-Status: todo
+Status: done
 Depends on: T5
 Tester: partly, import through a dispatched file input change can be observed; the native save dialog is manual
 
@@ -639,3 +639,4 @@ Test steps:
 - [x] T20 Sort and hide rows and columns
 - [x] T21 Filter
 - [x] T22 Fill handle and auto-fit width
+- [x] T23 Import and export CSV
