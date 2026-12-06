@@ -44,14 +44,42 @@ type Value = number | string | boolean | null | FormulaErr;
 const err = (code: ErrorCode): FormulaErr => ({ err: code });
 const isErr = (v: unknown): v is FormulaErr => typeof v === "object" && v !== null && "err" in v;
 
+// A table prefix: stored as an id (`[[tbl:<id>]]!`), typed as a name (`Budget!`, `'My Table'!`).
+export type TableTok = { id: string } | { name: string };
+
+// Another table's cells for cross-table references.
+export type TableData = { cells: CellMap; cols: number; rows: number };
+export type TableEnv = {
+  byId: (id: string) => TableData | null;
+  byName: (name: string) => { id: string; data: TableData } | null;
+  // undefined while the table index is still loading.
+  nameOf: (id: string) => string | null | undefined;
+};
+
 type Token = { s: number; e: number } & (
   | { t: "num"; v: number }
   | { t: "str"; v: string }
-  | { t: "ref"; col: number; row: number; colAbs: boolean; rowAbs: boolean }
+  | { t: "ref"; col: number; row: number; colAbs: boolean; rowAbs: boolean; table?: TableTok; ps?: number }
   | { t: "name"; v: string }
   | { t: "err" }
   | { t: "op"; v: string }
 );
+
+// The lookahead keeps `Name!` from matching anywhere but in front of a reference.
+const TABLE_PREFIXES: [RegExp, (m: RegExpExecArray) => TableTok][] = [
+  [/\[\[tbl:([A-Za-z0-9_-]+)\]\]!(?=[$A-Za-z])/y, (m) => ({ id: m[1] })],
+  [/'((?:[^']|'')+)'!(?=[$A-Za-z])/y, (m) => ({ name: m[1].replace(/''/g, "'") })],
+  [/([A-Za-z_][A-Za-z0-9_]*)!(?=[$A-Za-z])/y, (m) => ({ name: m[1] })],
+];
+
+function matchTablePrefix(src: string, at: number): { table: TableTok; length: number } | null {
+  for (const [re, make] of TABLE_PREFIXES) {
+    re.lastIndex = at;
+    const m = re.exec(src);
+    if (m) return { table: make(m), length: m[0].length };
+  }
+  return null;
+}
 
 const OPERATORS = ["<>", "<=", ">=", "+", "-", "*", "/", "(", ")", ",", ":", "=", "<", ">", "&", "%"];
 
@@ -59,10 +87,15 @@ const OPERATORS = ["<>", "<=", ">=", "+", "-", "*", "/", "(", ")", ",", ":", "="
 function tokenize(src: string, lenient = false): Token[] {
   const tokens: Token[] = [];
   let i = 0;
+  let pending: { table: TableTok; ps: number } | null = null;
   while (i < src.length) {
     const ch = src[i];
     const s = i;
-    if (/\s/.test(ch)) {
+    const prefix = /[A-Za-z_'[]/.test(ch) ? matchTablePrefix(src, i) : null;
+    if (prefix) {
+      pending = { table: prefix.table, ps: i };
+      i += prefix.length;
+    } else if (/\s/.test(ch)) {
       i++;
     } else if (ch === '"') {
       let v = "";
@@ -100,6 +133,9 @@ function tokenize(src: string, lenient = false): Token[] {
       if (m) i += m[0].length;
       const cell = /^([A-Z]+)(\d+)$/.exec(word);
       const pos = cell && src[i] !== "(" ? parseCellKey(word) : null;
+      const tbl = pending;
+      pending = null;
+      if (tbl && !pos && !lenient) throw new FormulaError("#ERROR!");
       if (!m || ((colAbs || rowAbs) && (!cell || src[i] === "("))) {
         if (!lenient) throw new FormulaError("#ERROR!");
         if (!m) i++;
@@ -108,7 +144,7 @@ function tokenize(src: string, lenient = false): Token[] {
         if (!lenient) throw new FormulaError("#REF!");
         tokens.push({ t: "name", v: word, s, e: i });
       } else if (pos) {
-        tokens.push({ t: "ref", ...pos, colAbs, rowAbs, s, e: i });
+        tokens.push({ t: "ref", ...pos, colAbs, rowAbs, s, e: i, ...(tbl && { table: tbl.table, ps: tbl.ps }) });
       } else {
         tokens.push({ t: "name", v: word, s, e: i });
       }
@@ -134,8 +170,8 @@ type Node =
   | { t: "num"; v: number }
   | { t: "str"; v: string }
   | { t: "bool"; v: boolean }
-  | { t: "ref"; col: number; row: number }
-  | { t: "range"; a: CellPos; b: CellPos }
+  | { t: "ref"; col: number; row: number; table?: TableTok }
+  | { t: "range"; a: CellPos; b: CellPos; table?: TableTok }
   | { t: "err"; code: ErrorCode }
   | { t: "neg"; x: Node }
   | { t: "pct"; x: Node }
@@ -196,10 +232,10 @@ function parse(tokens: Token[]): Node {
       if (isOp(":")) {
         i++;
         const end = tokens[i++];
-        if (!end || end.t !== "ref") return fail();
-        return { t: "range", a: tok, b: end };
+        if (!end || end.t !== "ref" || end.table) return fail();
+        return { t: "range", a: tok, b: end, table: tok.table };
       }
-      return { t: "ref", col: tok.col, row: tok.row };
+      return { t: "ref", col: tok.col, row: tok.row, table: tok.table };
     }
     if (tok.t === "name") {
       if (!isOp("(")) {
@@ -374,7 +410,7 @@ function numeric(fn: (values: number[]) => Value): FormulaFunction {
 
 function asRange(node: Node): (Node & { t: "range" }) | null {
   if (node.t === "range") return node;
-  return node.t === "ref" ? { t: "range", a: node, b: node } : null;
+  return node.t === "ref" ? { t: "range", a: node, b: node, table: node.table } : null;
 }
 
 const rangeSize = (r: Node & { t: "range" }) => ({
@@ -445,6 +481,7 @@ function conditional(args: Node[], ctx: FormulaContext): { matched: Value[] } | 
       t: "range",
       a: { col, row },
       b: { col: col + w - 1, row: row + h - 1 },
+      table: sumRange.table,
     });
     if (isErr(aligned)) return aligned;
     values = aligned;
@@ -668,11 +705,38 @@ export const FUNCTION_LIST: { name: string; signature: string }[] = [...FUNCTION
   signature: SIGNATURES[name] ?? `${name}(...)`,
 }));
 
-// Returns a function that displays a cell: formulas evaluated, other text as typed.
-// Results are cached per call, so build one per render.
-export function createCellDisplay(cells: CellMap, cols: number, rows: number) {
+// Shared by every table reached while evaluating one formula, so a cycle through several
+// tables is still caught.
+type Shared = { sessions: Map<string, Session>; visiting: Set<string>; builtAt: Date };
+type Session = {
+  cellValue: (pos: CellPos) => Value;
+  localRange: (node: Node & { t: "range" }) => Value[] | FormulaErr;
+};
+
+function createSession(data: TableData, selfId: string, env: TableEnv | undefined, shared: Shared) {
+  const { cells, cols, rows } = data;
   const cache = new Map<string, Value>();
-  const visiting = new Set<string>();
+  const { visiting } = shared;
+  const self: Session = { cellValue, localRange };
+  if (selfId) shared.sessions.set(selfId, self);
+
+  // The table a reference points at: this one without a prefix, otherwise looked up by id
+  // (deleted: #REF!) or by name (unknown: #NAME?).
+  function tableFor(tok: TableTok | undefined): Session | FormulaErr {
+    if (!tok) return self;
+    let id: string;
+    if ("id" in tok) {
+      id = tok.id;
+    } else {
+      const hit = env?.byName(tok.name);
+      if (!hit) return err("#NAME?");
+      id = hit.id;
+    }
+    const known = shared.sessions.get(id);
+    if (known) return known;
+    const other = env?.byId(id);
+    return other ? createSession(other, id, env, shared).session : err("#REF!");
+  }
 
   function inGrid(p: CellPos) {
     return p.col >= 0 && p.row >= 0 && p.col < cols && p.row < rows;
@@ -691,8 +755,9 @@ export function createCellDisplay(cells: CellMap, cols: number, rows: number) {
 
   function formulaValue(key: string, text: string): Value {
     if (cache.has(key)) return cache.get(key)!;
-    if (visiting.has(key)) return err("#CYCLE!");
-    visiting.add(key);
+    const visitKey = `${selfId}|${key}`;
+    if (visiting.has(visitKey)) return err("#CYCLE!");
+    visiting.add(visitKey);
     let value: Value;
     try {
       value = evaluate(parse(tokenize(text.slice(1))));
@@ -700,13 +765,18 @@ export function createCellDisplay(cells: CellMap, cols: number, rows: number) {
       if (!(e instanceof FormulaError)) throw e;
       value = err(e.code);
     } finally {
-      visiting.delete(key);
+      visiting.delete(visitKey);
     }
     cache.set(key, value);
     return value;
   }
 
   function range(node: Node & { t: "range" }): Value[] | FormulaErr {
+    const session = tableFor(node.table);
+    return isErr(session) ? session : session.localRange(node);
+  }
+
+  function localRange(node: Node & { t: "range" }): Value[] | FormulaErr {
     if (!inGrid(node.a) || !inGrid(node.b)) return err("#REF!");
     const out: Value[] = [];
     for (let r = Math.min(node.a.row, node.b.row); r <= Math.max(node.a.row, node.b.row); r++) {
@@ -717,9 +787,7 @@ export function createCellDisplay(cells: CellMap, cols: number, rows: number) {
     return out;
   }
 
-  // One clock reading per build keeps TODAY and NOW consistent within a render.
-  const builtAt = new Date();
-  const ctx: FormulaContext = { value: evaluate, range, now: (withTime) => localSerial(builtAt, withTime) };
+  const ctx: FormulaContext = { value: evaluate, range, now: (withTime) => localSerial(shared.builtAt, withTime) };
 
   function evaluate(node: Node): Value {
     switch (node.t) {
@@ -729,8 +797,10 @@ export function createCellDisplay(cells: CellMap, cols: number, rows: number) {
         return node.v;
       case "err":
         return err(node.code);
-      case "ref":
-        return cellValue(node);
+      case "ref": {
+        const session = tableFor(node.table);
+        return isErr(session) ? session : session.cellValue(node);
+      }
       case "range":
         return err("#VALUE!");
       case "neg": {
@@ -798,13 +868,46 @@ export function createCellDisplay(cells: CellMap, cols: number, rows: number) {
     }
   };
 
-  return Object.assign(display, { truthy });
+  return { session: self, display: Object.assign(display, { truthy }) };
+}
+
+// Returns a function that displays a cell: formulas evaluated, other text as typed. `env`
+// resolves references to other tables; `selfId` is this table's own id.
+// Results are cached per call, so build one per render.
+export function createCellDisplay(cells: CellMap, cols: number, rows: number, env?: TableEnv, selfId = "") {
+  // One clock reading per build keeps TODAY and NOW consistent within a render.
+  const shared: Shared = { sessions: new Map(), visiting: new Set(), builtAt: new Date() };
+  return createSession({ cells, cols, rows }, selfId, env, shared).display;
+}
+
+export function tableIdsIn(text: string): string[] {
+  if (!text.startsWith("=") || !text.includes("[[tbl:")) return [];
+  const ids = new Set<string>();
+  for (const tok of tokenize(text.slice(1), true)) {
+    if (tok.t === "ref" && tok.table && "id" in tok.table) ids.add(tok.table.id);
+  }
+  return [...ids];
+}
+
+// Replaces each table prefix (including its `!`) with `map`'s result; null turns the prefix and
+// its reference into #REF!.
+export function mapTablePrefixes(text: string, map: (table: TableTok, raw: string) => string | null): string {
+  if (!text.startsWith("=") || !text.includes("!")) return text;
+  let out = "=";
+  let last = 1;
+  for (const tok of tokenize(text.slice(1), true)) {
+    if (tok.t !== "ref" || !tok.table || tok.ps === undefined) continue;
+    const next = map(tok.table, text.slice(tok.ps + 1, tok.s + 1));
+    out += text.slice(last, tok.ps + 1) + (next ?? "#REF!");
+    last = next === null ? tok.e + 1 : tok.s + 1;
+  }
+  return out + text.slice(last);
 }
 
 // Rewrites cell references in a stored formula. `map` returns the new position, or
 // null when the referenced cell no longer exists (the reference becomes #REF!).
 // `$` markers are kept; `map` also sees which parts are pinned.
-export type RefPos = CellPos & { colAbs: boolean; rowAbs: boolean; inRange: boolean };
+export type RefPos = CellPos & { colAbs: boolean; rowAbs: boolean; inRange: boolean; table?: TableTok };
 
 export function rewriteFormulaRefs(text: string, map: (pos: RefPos) => CellPos | null): string {
   if (!text.startsWith("=")) return text;
@@ -816,9 +919,14 @@ export function rewriteFormulaRefs(text: string, map: (pos: RefPos) => CellPos |
     if (tok.t !== "ref") continue;
     const inRange =
       (isColon(tokens[i + 1]) && tokens[i + 2]?.t === "ref") || (isColon(tokens[i - 1]) && tokens[i - 2]?.t === "ref");
-    const moved = map({ ...tok, inRange });
+    // The end of `Name!A1:B2` has no prefix of its own.
+    const before = tokens[i - 2];
+    const table = tok.table ?? (isColon(tokens[i - 1]) && before?.t === "ref" ? before.table : undefined);
+    const moved = map({ ...tok, inRange, table });
     const label = moved ? `${tok.colAbs ? "$" : ""}${columnLabel(moved.col)}${tok.rowAbs ? "$" : ""}${moved.row + 1}` : "#REF!";
-    out += text.slice(last, tok.s + 1) + label;
+    // A removed reference takes its table prefix with it.
+    const start = !moved && tok.ps !== undefined ? tok.ps : tok.s;
+    out += text.slice(last, start + 1) + label;
     last = tok.e + 1;
   }
   return out + text.slice(last);

@@ -56,6 +56,7 @@ import {
   setFilterOn,
   setLinesHidden,
   setNumberFormat,
+  setTableName,
   setTableStyle,
   sortSelection,
   stepDecimals,
@@ -69,6 +70,7 @@ import { cellKey, formatNumber } from "@/lib/tables/formula";
 import { NUMBER_FORMATS, formatCellValue } from "@/lib/tables/format";
 import { summarizeSelection } from "@/lib/tables/formulaEdit";
 import { MAX_COLUMNS, MAX_ROWS, getCellDisplay } from "@/lib/tables/grid";
+import { useTableIndexVersion } from "@/lib/tables/index";
 import { mergeTarget, removeMergesIn, type Merge } from "@/lib/tables/merges";
 import {
   DEFAULT_FONT_SIZE,
@@ -96,6 +98,42 @@ function Group({ label, children }: { label: string; children?: React.ReactNode 
 
 function GroupDivider() {
   return <div className="mx-1.5 h-9 w-px shrink-0 bg-border" />;
+}
+
+// The table's name, which other tables' formulas use (`Name!A1`). A name another table has is refused.
+function TableNameInput({ editor, shapeId, name }: { editor: Editor; shapeId: TLShapeId; name: string }) {
+  const [draft, setDraft] = useState<string | null>(null);
+  const [refused, setRefused] = useState<"empty" | "taken" | null>(null);
+  const commit = () => {
+    if (draft === null) return;
+    setDraft(null);
+    const result = setTableName(editor, shapeId, draft);
+    setRefused(result === "ok" ? null : result);
+  };
+  return (
+    <input
+      data-table-name-input=""
+      aria-label="Table name"
+      aria-invalid={refused !== null}
+      title={refused === "taken" ? "Another table already has that name" : refused === "empty" ? "A table needs a name" : "Table name"}
+      spellCheck={false}
+      value={draft ?? name}
+      onFocus={() => setRefused(null)}
+      onChange={(e) => setDraft(e.target.value)}
+      onBlur={commit}
+      onKeyDown={(e) => {
+        if (e.key === "Enter") {
+          e.preventDefault();
+          e.currentTarget.blur();
+        } else if (e.key === "Escape") {
+          e.preventDefault();
+          setDraft(null);
+          e.currentTarget.blur();
+        }
+      }}
+      className="h-7 w-20 rounded-md border border-input bg-transparent px-1.5 text-xs outline-none focus-visible:ring-1 focus-visible:ring-ring aria-invalid:border-destructive"
+    />
+  );
 }
 
 type LineItem = { label: string; run: () => void; disabled: boolean };
@@ -465,6 +503,7 @@ function PresetDropdown({
 
 export function TableTab({ editor }: { editor: Editor }) {
   const [conditionalOpen, setConditionalOpen] = useState(false);
+  useTableIndexVersion();
   const activeTable = useAppStore((s) => s.activeTable);
   const shapeId = activeTable?.shapeId ?? null;
   const cols = useValue(
@@ -521,7 +560,7 @@ export function TableTab({ editor }: { editor: Editor }) {
   );
   const summary =
     cells && sel.ranges.some((r) => r.c0 !== r.c1 || r.r0 !== r.r1 || sel.ranges.length > 1)
-      ? summarizeSelection(sel.ranges, getCellDisplay(cells, cols, rows), merges)
+      ? summarizeSelection(sel.ranges, getCellDisplay(cells, cols, rows, tableSettings.tableId), merges)
       : null;
   const summaryText = summary && [
     ["sum", "Sum", formatCellValue(formatNumber(summary.sum), anchorStyle)],
@@ -640,6 +679,7 @@ export function TableTab({ editor }: { editor: Editor }) {
       </Group>
       <GroupDivider />
       <Group label="Table">
+        <TableNameInput editor={editor} shapeId={shapeId} name={tableSettings.name ?? ""} />
         <LineDropdown
           label="Insert"
           shapeId={shapeId}

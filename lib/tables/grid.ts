@@ -1,7 +1,16 @@
 // Pure table grid helpers. Imported by bare Node in scripts/, so: relative imports with a
 // .ts extension, no "@/" aliases, erasable TypeScript only.
 
-import { cellKey, createCellDisplay, parseCellKey, rewriteFormulaRefs, usesVolatileFunctions } from "./formula.ts";
+import {
+  cellKey,
+  createCellDisplay,
+  parseCellKey,
+  rewriteFormulaRefs,
+  usesVolatileFunctions,
+  type RefPos,
+  type TableTok,
+} from "./formula.ts";
+import { linkedEnv, linkedVersion } from "./tableRefs.ts";
 import { deleteRuleLines, insertRuleLines, moveRuleLines, type ConditionalRule } from "./conditional.ts";
 import { deleteMerges, insertMerges, mergeAt, moveMerges, type Merge } from "./merges.ts";
 import { deleteColumnTypes, insertColumnTypes, moveColumnTypes, type ColumnTypes } from "./cellType.ts";
@@ -25,6 +34,8 @@ export type Pos = { col: number; row: number };
 export type Range = { c0: number; c1: number; r0: number; r1: number };
 export type Axis = "col" | "row";
 export type Grid = {
+  // Mirrors settings.tableId: formulas that name this table by id are its own references.
+  tableId?: string;
   colWidths: number[];
   rowHeights: number[];
   cells: Record<string, string>;
@@ -65,9 +76,55 @@ export function withSize(grid: Grid): GridWithSize {
   };
 }
 
+// A line edit as data, so the same edit can be replayed on formulas in other tables.
+export type LineOp =
+  | { kind: "insert"; axis: Axis; at: number; count: number }
+  | { kind: "delete"; axis: Axis; start: number; end: number }
+  // `order[i]` is the old index of the line that ends up at position i; a sort keeps ranges in place.
+  | { kind: "permute"; axis: Axis; order: number[]; keepRanges?: boolean };
+
+export function lineMap(op: LineOp): (p: Pos) => Pos | null {
+  const shift = (p: Pos, axis: Axis, by: number): Pos => (axis === "col" ? { col: p.col + by, row: p.row } : { col: p.col, row: p.row + by });
+  const at = (p: Pos, axis: Axis) => (axis === "col" ? p.col : p.row);
+  if (op.kind === "insert") {
+    return (p) => (at(p, op.axis) < op.at ? p : shift(p, op.axis, op.count));
+  }
+  if (op.kind === "delete") {
+    const count = op.end - op.start + 1;
+    return (p) => {
+      const i = at(p, op.axis);
+      return i < op.start ? p : i <= op.end ? null : shift(p, op.axis, -count);
+    };
+  }
+  const newIndex: number[] = [];
+  op.order.forEach((old, i) => (newIndex[old] = i));
+  return (p) => (op.axis === "col" ? { col: newIndex[p.col] ?? p.col, row: p.row } : { col: p.col, row: newIndex[p.row] ?? p.row });
+}
+
+const keepsRanges = (op: LineOp) => op.kind === "permute" && !!op.keepRanges;
+
+// Formulas in `cells` (another table's) that refer to `targetId` follow the edit made to it.
+// Null when none changed.
+export function rewriteExternalRefs(cells: Record<string, string>, targetId: string, op: LineOp): Record<string, string> | null {
+  const map = lineMap(op);
+  const keep = keepsRanges(op);
+  const marker = `[[tbl:${targetId}]]`;
+  let next: Record<string, string> | null = null;
+  for (const [key, value] of Object.entries(cells)) {
+    if (!value.startsWith("=") || !value.includes(marker)) continue;
+    const rewritten = rewriteFormulaRefs(value, (p) =>
+      p.table && "id" in p.table && p.table.id === targetId ? (keep && p.inRange ? p : map(p)) : p,
+    );
+    if (rewritten !== value) (next ??= { ...cells })[key] = rewritten;
+  }
+  return next;
+}
+
 function remapCells(grid: Grid, map: (pos: Pos) => Pos | null, keepRanges = false) {
+  const isOwn = (table: TableTok | undefined) => !table || ("id" in table && table.id === grid.tableId);
   // A sort reorders cells but not the cells a range covers, so range endpoints stay put.
-  const refMap = (p: Pos & { inRange: boolean }) => (keepRanges && p.inRange ? { col: p.col, row: p.row } : map(p));
+  // References to other tables don't move.
+  const refMap = (p: RefPos) => (!isOwn(p.table) || (keepRanges && p.inRange) ? { col: p.col, row: p.row } : map(p));
   const cells: Record<string, string> = {};
   for (const [key, value] of Object.entries(grid.cells)) {
     const pos = parseCellKey(key);
@@ -102,11 +159,7 @@ export function insertLines(grid: Grid, axis: Axis, at: number, count: number): 
   const sizes = axis === "col" ? grid.colWidths : grid.rowHeights;
   const fill = Array<number>(count).fill(axis === "col" ? DEFAULT_COL_WIDTH : DEFAULT_ROW_HEIGHT);
   const nextSizes = [...sizes.slice(0, at), ...fill, ...sizes.slice(at)];
-  const { cells, styles } = remapCells(grid, (p) => {
-    const i = axis === "col" ? p.col : p.row;
-    if (i < at) return p;
-    return axis === "col" ? { col: p.col + count, row: p.row } : { col: p.col, row: p.row + count };
-  });
+  const { cells, styles } = remapCells(grid, lineMap({ kind: "insert", axis, at, count }));
   const merges = grid.merges && insertMerges(grid.merges, axis, at, count);
   const conditional = grid.conditional && insertRuleLines(grid.conditional, axis, at, count);
   const columnTypes = axis === "col" && grid.columnTypes ? insertColumnTypes(grid.columnTypes, at, count) : grid.columnTypes;
@@ -128,12 +181,7 @@ export function deleteLines(grid: Grid, axis: Axis, start: number, end: number):
   const count = end - start + 1;
   if (count >= sizes.length) return null;
   const nextSizes = [...sizes.slice(0, start), ...sizes.slice(end + 1)];
-  const { cells, styles } = remapCells(grid, (p) => {
-    const i = axis === "col" ? p.col : p.row;
-    if (i < start) return p;
-    if (i <= end) return null;
-    return axis === "col" ? { col: p.col - count, row: p.row } : { col: p.col, row: p.row - count };
-  });
+  const { cells, styles } = remapCells(grid, lineMap({ kind: "delete", axis, start, end }));
   const merges = grid.merges && deleteMerges(grid.merges, axis, start, end);
   const conditional = grid.conditional && deleteRuleLines(grid.conditional, axis, start, end);
   const columnTypes = axis === "col" && grid.columnTypes ? deleteColumnTypes(grid.columnTypes, start, end) : grid.columnTypes;
@@ -181,10 +229,7 @@ export function permuteLines(grid: Grid, axis: Axis, order: number[], keepRanges
   const newIndex: number[] = [];
   order.forEach((old, i) => (newIndex[old] = i));
   const nextSizes = order.map((i) => sizes[i]);
-  const { cells, styles } = remapCells(grid, (p) => {
-    if (axis === "col") return { col: newIndex[p.col] ?? p.col, row: p.row };
-    return { col: p.col, row: newIndex[p.row] ?? p.row };
-  }, keepRanges);
+  const { cells, styles } = remapCells(grid, lineMap({ kind: "permute", axis, order }), keepRanges);
   const merges = grid.merges && moveMerges(grid.merges, axis, (i) => newIndex[i] ?? i);
   const conditional = keepRanges ? grid.conditional : grid.conditional && moveRuleLines(grid.conditional, axis, (i) => newIndex[i] ?? i);
   const columnTypes =
@@ -201,13 +246,17 @@ export function permuteLines(grid: Grid, axis: Axis, order: number[], keepRanges
   });
 }
 
-// Moves lines start..end so the block begins at index `to` among the remaining lines.
-export function moveLines(grid: Grid, axis: Axis, start: number, end: number, to: number): GridWithSize {
-  const sizes = axis === "col" ? grid.colWidths : grid.rowHeights;
-  const indices = sizes.map((_, i) => i);
+// The order that moves lines start..end so the block begins at index `to` among the remaining lines.
+export function moveOrder(count: number, start: number, end: number, to: number): number[] {
+  const indices = Array.from({ length: count }, (_, i) => i);
   const remaining = indices.filter((i) => i < start || i > end);
   const block = indices.filter((i) => i >= start && i <= end);
-  return permuteLines(grid, axis, [...remaining.slice(0, to), ...block, ...remaining.slice(to)]);
+  return [...remaining.slice(0, to), ...block, ...remaining.slice(to)];
+}
+
+export function moveLines(grid: Grid, axis: Axis, start: number, end: number, to: number): GridWithSize {
+  const sizes = axis === "col" ? grid.colWidths : grid.rowHeights;
+  return permuteLines(grid, axis, moveOrder(sizes.length, start, end, to));
 }
 
 // Tab-separated rows; values with tabs, quotes or newlines are quoted like Excel does.
@@ -274,15 +323,36 @@ export function parseTsv(text: string): string[][] {
 
 const displayCache = new WeakMap<
   object,
-  { cols: number; rows: number; volatile: boolean; display: ReturnType<typeof createCellDisplay> }
+  {
+    cols: number;
+    rows: number;
+    selfId: string;
+    volatile: boolean;
+    // Formulas that read other tables, which change without this table's cells changing.
+    linked: boolean;
+    version: number;
+    display: ReturnType<typeof createCellDisplay>;
+  }
 >();
 
 // Shape updates replace `cells`, so the identity is a safe cache key. Tables using TODAY or NOW
-// are rebuilt on every call so their results never go stale.
-export function getCellDisplay(cells: Record<string, string>, cols: number, rows: number) {
+// are rebuilt on every call so their results never go stale; tables referencing other tables
+// are rebuilt when the table index changes.
+export function getCellDisplay(cells: Record<string, string>, cols: number, rows: number, tableId = "") {
   const hit = displayCache.get(cells);
-  if (hit && !hit.volatile && hit.cols === cols && hit.rows === rows) return hit.display;
-  const display = createCellDisplay(cells, cols, rows);
-  displayCache.set(cells, { cols, rows, volatile: hit?.volatile ?? usesVolatileFunctions(cells), display });
+  const version = linkedVersion();
+  if (hit && !hit.volatile && hit.cols === cols && hit.rows === rows && hit.selfId === tableId && (!hit.linked || hit.version === version)) {
+    return hit.display;
+  }
+  const display = createCellDisplay(cells, cols, rows, linkedEnv(), tableId);
+  displayCache.set(cells, {
+    cols,
+    rows,
+    selfId: tableId,
+    volatile: hit?.volatile ?? usesVolatileFunctions(cells),
+    linked: hit?.linked ?? Object.values(cells).some((text) => text.startsWith("=") && text.includes("!")),
+    version,
+    display,
+  });
   return display;
 }

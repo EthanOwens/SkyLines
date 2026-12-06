@@ -10,6 +10,9 @@ import { cleanRules, parseRules, type ConditionalRule } from "./conditional.ts";
 import { fillRange, fillTarget, type FillPlan } from "./fill.ts";
 import { csvFileName, parseCsv, toCsv } from "./csv.ts";
 import { cellKey, shiftFormula } from "./formula.ts";
+import { isTableNameTaken, persistLegacyIdentities, rewriteReferrers } from "./index.ts";
+import { tableIdsIn } from "./formula.ts";
+import { toStoredFormula } from "./tableRefs.ts";
 import {
   DEFAULT_COL_WIDTH,
   DEFAULT_ROW_HEIGHT,
@@ -23,6 +26,7 @@ import {
   type Axis,
   type Grid,
   type GridWithSize,
+  type LineOp,
   type Pos,
   type Range,
 } from "./grid.ts";
@@ -39,6 +43,7 @@ import { applyBorders, patchStyles, type BorderMode, type CellStyle, type CellTy
 export function gridOf(props: TableShape["props"]): Grid {
   return {
     ...props,
+    tableId: props.settings.tableId,
     merges: props.settings.merges ?? [],
     conditional: parseRules(props.settings.conditional),
     columnTypes: props.settings.columnTypes ?? {},
@@ -77,8 +82,9 @@ function settingsWithMerges(settings: TableShape["props"]["settings"], merges: M
   return settingsWith(settings, { merges });
 }
 
-export function applyGrid(editor: Editor, shapeId: TLShapeId, next: GridWithSize, label: string) {
-  const { merges, conditional, columnTypes, hiddenRows, hiddenCols, filters, filteredRows, ...props } = next;
+// `ops` are the line edits that produced `next`; formulas in other tables that refer to this one follow them.
+export function applyGrid(editor: Editor, shapeId: TLShapeId, next: GridWithSize, label: string, ops: LineOp[] = []) {
+  const { tableId, merges, conditional, columnTypes, hiddenRows, hiddenCols, filters, filteredRows, ...props } = next;
   const latest = editor.getShape<TableShape>(shapeId);
   editor.markHistoryStoppingPoint(label);
   editor.updateShape<TableShape>({
@@ -86,6 +92,10 @@ export function applyGrid(editor: Editor, shapeId: TLShapeId, next: GridWithSize
     type: "table",
     props: latest ? { ...props, settings: settingsWith(latest.props.settings, { merges, conditional, columnTypes, hiddenRows, hiddenCols, filters, filteredRows }) } : props,
   });
+  const id = latest?.props.settings.tableId;
+  if (id && ops.length) {
+    rewriteReferrers(editor, id, ops).catch((e) => notifyTable(shapeId, e instanceof Error ? e.message : "Couldn't update references on other pages"));
+  }
 }
 
 export function setCellValue(editor: Editor, shapeId: TLShapeId, pos: Pos, value: string) {
@@ -93,12 +103,18 @@ export function setCellValue(editor: Editor, shapeId: TLShapeId, pos: Pos, value
   if (!latest) return;
   const key = cellKey(pos.col, pos.row);
   const previous = latest.props.cells[key] ?? "";
+  // The editor shows table names; the cell keeps their ids.
+  value = toStoredFormula(value);
   if (previous === value) return;
   const next = { ...latest.props.cells };
   if (value === "") delete next[key];
   else next[key] = value;
   editor.markHistoryStoppingPoint("edit table cell");
   editor.updateShape<TableShape>({ id: shapeId, type: "table", props: { cells: next } });
+  const referenced = tableIdsIn(value);
+  if (referenced.length) {
+    persistLegacyIdentities(referenced).catch((e) => notifyTable(shapeId, e instanceof Error ? e.message : "Couldn't save the referenced table"));
+  }
 }
 
 // A cut also takes the cells' styles (withStyles); Delete keeps them.
@@ -131,7 +147,10 @@ export function insertLine(editor: Editor, shapeId: TLShapeId, axis: Axis, at: n
   const latest = editor.getShape<TableShape>(shapeId);
   if (!latest) return;
   const size = axis === "col" ? latest.props.colWidths.length : latest.props.rowHeights.length;
-  applyGrid(editor, shapeId, insertLines(gridOf(latest.props), axis, at === "end" ? size : at, 1), `insert table ${axis}`);
+  const index = at === "end" ? size : at;
+  applyGrid(editor, shapeId, insertLines(gridOf(latest.props), axis, index, 1), `insert table ${axis}`, [
+    { kind: "insert", axis, at: index, count: 1 },
+  ]);
 }
 
 // Returns false when nothing was deleted (it would remove every line).
@@ -148,12 +167,14 @@ export function deleteLinesAt(editor: Editor, shapeId: TLShapeId, axis: Axis, in
     else groups.push([i, i]);
   }
   let grid: Grid = gridOf(latest.props);
+  const ops: LineOp[] = [];
   for (const [start, end] of groups.reverse()) {
     const next = deleteLines(grid, axis, start, end);
     if (!next) return false;
     grid = next;
+    ops.push({ kind: "delete", axis, start, end });
   }
-  applyGrid(editor, shapeId, withSize(grid), `delete table ${axis}`);
+  applyGrid(editor, shapeId, withSize(grid), `delete table ${axis}`, ops);
   return true;
 }
 
@@ -352,6 +373,23 @@ export function setConditionalRules(editor: Editor, shapeId: TLShapeId, rules: C
   });
 }
 
+// Renames the table. Refused when the name is empty or another table already has it.
+export function setTableName(editor: Editor, shapeId: TLShapeId, name: string): "ok" | "empty" | "taken" {
+  const latest = editor.getShape<TableShape>(shapeId);
+  const trimmed = name.trim();
+  if (!latest) return "ok";
+  if (!trimmed) return "empty";
+  if (isTableNameTaken(editor, trimmed, shapeId)) return "taken";
+  if (trimmed === latest.props.settings.name) return "ok";
+  editor.markHistoryStoppingPoint("rename table");
+  editor.updateShape<TableShape>({
+    id: shapeId,
+    type: "table",
+    props: { settings: { ...latest.props.settings, name: trimmed } },
+  });
+  return "ok";
+}
+
 // Table-level settings; an undefined or false value removes the key. One undo step.
 export function setTableStyle(
   editor: Editor,
@@ -470,8 +508,8 @@ export function stepDecimals(editor: Editor, shapeId: TLShapeId, delta: 1 | -1) 
   const sel = selectionFor(editor, shapeId);
   const latest = editor.getShape<TableShape>(shapeId);
   if (!sel || !latest) return;
-  const { cells, colWidths, rowHeights } = latest.props;
-  const display = getCellDisplay(cells, colWidths.length, rowHeights.length)(cellKey(sel.anchor.col, sel.anchor.row));
+  const { cells, colWidths, rowHeights, settings } = latest.props;
+  const display = getCellDisplay(cells, colWidths.length, rowHeights.length, settings.tableId)(cellKey(sel.anchor.col, sel.anchor.row));
   const patch = decimalsPatch(anchorStyle(editor, shapeId), display, delta);
   if (patch) applyStyle(editor, shapeId, patch);
 }
@@ -558,7 +596,7 @@ export function sortSelection(editor: Editor, shapeId: TLShapeId, dir: SortDir, 
   let first = several ? sel.range.r0 : 0;
   const last = several ? sel.range.r1 : rowHeights.length - 1;
   if (settings.headerRow && first === 0) first = 1;
-  const display = getCellDisplay(cells, colWidths.length, rowHeights.length);
+  const display = getCellDisplay(cells, colWidths.length, rowHeights.length, settings.tableId);
   const result = sortRowsBy(gridOf(latest.props), first, last, col ?? sel.anchor.col, dir, (c, r) => display(cellKey(c, r)));
   if (!result.ok) {
     if (result.reason === "merges") {
@@ -566,7 +604,9 @@ export function sortSelection(editor: Editor, shapeId: TLShapeId, dir: SortDir, 
     }
     return false;
   }
-  applyGrid(editor, shapeId, result.grid, `sort table ${dir}`);
+  applyGrid(editor, shapeId, result.grid, `sort table ${dir}`, [
+    { kind: "permute", axis: "row", order: result.order, keepRanges: true },
+  ]);
   return true;
 }
 
@@ -612,7 +652,7 @@ function writeFilters(editor: Editor, shapeId: TLShapeId, filters: Filters, labe
   const latest = editor.getShape<TableShape>(shapeId);
   if (!latest) return;
   const { cells, colWidths, rowHeights, settings } = latest.props;
-  const display = getCellDisplay(cells, colWidths.length, rowHeights.length);
+  const display = getCellDisplay(cells, colWidths.length, rowHeights.length, settings.tableId);
   const hidden = filteredRows(filters, (c, r) => display(cellKey(c, r)), FIRST_FILTER_ROW, rowHeights.length - 1);
   const patch = { filters, filteredRows: hidden, ...(filterOn === undefined ? {} : { filterOn }) };
   const grid = withSize({ ...gridOf(latest.props), filters, filteredRows: hidden });
@@ -695,7 +735,7 @@ export function importCsvTable(editor: Editor, text: string): TLShapeId | null {
 // lines are left out, like copy.
 export function tableToCsv(props: TableShape["props"]): string {
   const { cells, styles, colWidths, rowHeights, settings } = props;
-  const display = getCellDisplay(cells, colWidths.length, rowHeights.length);
+  const display = getCellDisplay(cells, colWidths.length, rowHeights.length, settings.tableId);
   const hiddenRows = new Set([...(settings.hiddenRows ?? []), ...(settings.filteredRows ?? [])]);
   const hiddenCols = new Set(settings.hiddenCols ?? []);
   const merges = settings.merges ?? [];

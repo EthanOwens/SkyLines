@@ -1,6 +1,6 @@
 // Run with: node scripts/test-formula.mjs
 import assert from "node:assert/strict";
-import { cellKey, FUNCTION_LIST, createCellDisplay, cycleRefAt, rewriteFormulaRefs, shiftFormula,usesVolatileFunctions } from "../lib/tables/formula.ts";
+import { cellKey, FUNCTION_LIST, createCellDisplay, cycleRefAt, mapTablePrefixes, rewriteFormulaRefs, shiftFormula, tableIdsIn, usesVolatileFunctions } from "../lib/tables/formula.ts";
 import {
   applySuggestion,
   canPointAt,
@@ -9,7 +9,19 @@ import {
   suggestFunctions,
   summarizeSelection,
 } from "../lib/tables/formulaEdit.ts";
-import { deleteLines, getCellDisplay, insertLines, moveLines, toTsv } from "../lib/tables/grid.ts";
+import { deleteLines, getCellDisplay, insertLines, moveLines, rewriteExternalRefs, toTsv } from "../lib/tables/grid.ts";
+import {
+  defaultTableName,
+  freshenTableIdentities,
+  isNameTaken,
+  legacyTableId,
+  linkTableEnv,
+  referencedTableIds,
+  retargetTableRefs,
+  serializeTableName,
+  toDisplayFormula,
+  toStoredFormula,
+} from "../lib/tables/tableRefs.ts";
 import { csvFileName, detectDelimiter, parseCsv, toCsv } from "../lib/tables/csv.ts";
 import { extendLine, fillRange } from "../lib/tables/fill.ts";
 import { compareValues, sortRowsBy, sortedRows } from "../lib/tables/sort.ts";
@@ -981,5 +993,190 @@ for (const rows of [
 }
 assert.equal(csvFileName(undefined), "table.csv");
 assert.equal(csvFileName("Q1: a/b?"), "Q1 ab.csv");
+
+// References between tables
+{
+  const tables = {
+    t1: { name: "Budget", cells: { B2: "10", B3: "5", A1: "x", A2: "3" }, cols: 4, rows: 5 },
+    t2: { name: "My Table", cells: { A1: "7" }, cols: 2, rows: 2 },
+    t3: { name: "Table1", cells: { A1: "4" }, cols: 2, rows: 2 },
+  };
+  const dataOf = (id) => (tables[id] ? { cells: tables[id].cells, cols: tables[id].cols, rows: tables[id].rows } : null);
+  const env = {
+    byId: dataOf,
+    byName: (name) => {
+      const id = Object.keys(tables).find((k) => tables[k].name.toLowerCase() === name.toLowerCase());
+      return id ? { id, data: dataOf(id) } : null;
+    },
+    nameOf: (id) => tables[id]?.name ?? null,
+  };
+  const link = (formula, extra = {}, selfId = "me") =>
+    createCellDisplay({ ...extra, A1: formula }, 5, 6, env, selfId)("A1");
+
+  assert.equal(link("=Budget!B2*2"), "20");
+  assert.equal(link("=budget!b2*2"), "20");
+  assert.equal(link("=[[tbl:t1]]!B2*2"), "20");
+  assert.equal(link("=SUM(Budget!B2:B3)"), "15");
+  assert.equal(link("=SUM(Budget!B2:B3)+B1", { B1: "1" }), "16");
+  assert.equal(link("='My Table'!A1+Table1!A1"), "11");
+  assert.equal(link("=COUNTIF(Budget!B2:B3,\">6\")"), "1");
+  assert.equal(link("=SUMIF(Budget!A2:A3,\">1\",Budget!B2:B3)"), "10");
+  assert.equal(link("=VLOOKUP(3,Budget!A2:B3,2,FALSE)"), "10");
+  assert.equal(link("=Nope!A1"), "#NAME?");
+  assert.equal(link("=[[tbl:gone]]!A1"), "#REF!");
+  assert.equal(link("=Budget!Z99"), "#REF!");
+  assert.equal(link("=Budget!A1"), "x");
+  assert.equal(link("=IFERROR(Nope!A1,0)"), "0");
+  // Without an environment a table reference can't be resolved.
+  assert.equal(createCellDisplay({ A1: "=Budget!B2" }, 5, 6)("A1"), "#NAME?");
+  assert.equal(createCellDisplay({ A1: "=[[tbl:t1]]!B2" }, 5, 6)("A1"), "#REF!");
+  // A table reads its own cells through its own name or id.
+  assert.equal(link("=[[tbl:me]]!B1*2", { B1: "4" }), "8");
+  assert.equal(createCellDisplay({ A1: "=Mine!B1*2", B1: "4" }, 5, 6, { ...env, byName: (n) => (n === "Mine" ? { id: "me", data: { cells: {}, cols: 1, rows: 1 } } : env.byName(n)) }, "me")("A1"), "8");
+
+  // A cycle through two tables is caught from either side.
+  tables.t1.cells.C1 = "=[[tbl:t2]]!B1";
+  tables.t2.cells.B1 = "=[[tbl:t1]]!C1";
+  assert.equal(createCellDisplay(tables.t1.cells, 4, 5, env, "t1")("C1"), "#CYCLE!");
+  assert.equal(createCellDisplay(tables.t2.cells, 2, 2, env, "t2")("B1"), "#CYCLE!");
+  assert.equal(link("=Budget!C1"), "#CYCLE!");
+  delete tables.t1.cells.C1;
+  delete tables.t2.cells.B1;
+
+  // Another table's own formulas are evaluated against its own cells.
+  tables.t1.cells.D1 = "=B2+B3";
+  assert.equal(link("=Budget!D1"), "15");
+  tables.t1.cells.D1 = "=[[tbl:t2]]!A1+B2";
+  assert.equal(link("=Budget!D1"), "17");
+  delete tables.t1.cells.D1;
+
+  // Names and ids convert both ways; renaming leaves the stored text alone.
+  assert.equal(toStoredFormula("=Budget!B2*2", env), "=[[tbl:t1]]!B2*2");
+  assert.equal(toStoredFormula("='My Table'!A1:A2+Table1!$A$1", env), "=[[tbl:t2]]!A1:A2+[[tbl:t3]]!$A$1");
+  assert.equal(toStoredFormula("=Nope!A1", env), "=Nope!A1");
+  assert.equal(toStoredFormula('="Budget!A1"&A1', env), '="Budget!A1"&A1');
+  assert.equal(toDisplayFormula("=[[tbl:t1]]!B2*2", env), "=Budget!B2*2");
+  assert.equal(toDisplayFormula("=SUM([[tbl:t2]]!A1:A2)", env), "=SUM('My Table'!A1:A2)");
+  tables.t1.name = "Costs";
+  assert.equal(toDisplayFormula("=[[tbl:t1]]!B2*2", env), "=Costs!B2*2");
+  assert.equal(link("=[[tbl:t1]]!B2*2"), "20");
+  assert.equal(toDisplayFormula("=[[tbl:gone]]!A1+1", env), "=#REF!+1");
+  assert.equal(toDisplayFormula("=[[tbl:t1]]!A1", { ...env, nameOf: () => undefined }), "=[[tbl:t1]]!A1");
+  assert.equal(toDisplayFormula("=A1+1", env), "=A1+1");
+  tables.t1.name = "Budget";
+  assert.equal(serializeTableName("Budget_2"), "Budget_2");
+  assert.equal(serializeTableName("My Table"), "'My Table'");
+  assert.equal(serializeTableName("Bob's"), "'Bob''s'");
+  assert.equal(toStoredFormula("='Bob''s'!A1", { ...env, byName: (n) => (n === "Bob's" ? { id: "bob", data: dataOf("t1") } : null) }), "=[[tbl:bob]]!A1");
+
+  // Prefixes are found through the tokenizer, so strings and plain refs are left alone.
+  assert.deepEqual(tableIdsIn("=[[tbl:a]]!A1+SUM([[tbl:b-2]]!A1:B2)+[[tbl:a]]!C1"), ["a", "b-2"]);
+  assert.deepEqual(tableIdsIn('="[[tbl:a]]!A1"&A1'), []);
+  assert.deepEqual(referencedTableIds({ A1: "=[[tbl:a]]!A1", A2: "plain", A3: "=[[tbl:c]]!B1" }), ["a", "c"]);
+  assert.equal(mapTablePrefixes("=Budget!A1+B1", () => "X!"), "=X!A1+B1");
+  assert.equal(mapTablePrefixes("=Budget!A1+B1", () => null), "=#REF!+B1");
+  assert.equal(mapTablePrefixes("=Budget!A1:B2", () => null), "=#REF!:B2");
+
+  // Copying a formula shifts the relative parts and keeps the table.
+  assert.equal(shiftFormula("=[[tbl:t1]]!A1+[[tbl:t1]]!$B$2:C3", 1, 1), "=[[tbl:t1]]!B2+[[tbl:t1]]!$B$2:D4");
+  assert.equal(shiftFormula("=Budget!A1", 0, 1), "=Budget!B1");
+  assert.equal(shiftFormula("=[[tbl:t1]]!A1", -1, 0), "=#REF!");
+  assert.deepEqual(cycleRefAt("=[[tbl:t1]]!A1", 13), { text: "=[[tbl:t1]]!$A$1", caret: 16 });
+  assert.equal(rewriteFormulaRefs("=Budget!A1:B2", (p) => ({ col: p.col, row: p.row + 1 })), "=Budget!A2:B3");
+
+  // Line edits in a table rewrite formulas in other tables that refer to it.
+  const refs = { A1: "=[[tbl:t1]]!B2+B2", A2: "=SUM([[tbl:t1]]!A1:A3)", A3: "=[[tbl:t9]]!B2", A4: "7" };
+  assert.deepEqual(rewriteExternalRefs(refs, "t1", { kind: "insert", axis: "row", at: 1, count: 1 }), {
+    A1: "=[[tbl:t1]]!B3+B2",
+    A2: "=SUM([[tbl:t1]]!A1:A4)",
+    A3: "=[[tbl:t9]]!B2",
+    A4: "7",
+  });
+  assert.deepEqual(rewriteExternalRefs(refs, "t1", { kind: "insert", axis: "col", at: 0, count: 2 })?.A1, "=[[tbl:t1]]!D2+B2");
+  assert.equal(rewriteExternalRefs(refs, "t1", { kind: "insert", axis: "row", at: 5, count: 1 }), null);
+  assert.equal(rewriteExternalRefs(refs, "t5", { kind: "insert", axis: "row", at: 0, count: 1 }), null);
+  const removed = rewriteExternalRefs(refs, "t1", { kind: "delete", axis: "row", start: 1, end: 1 });
+  assert.equal(removed?.A1, "=#REF!+B2");
+  assert.equal(removed?.A3, "=[[tbl:t9]]!B2");
+  assert.equal(rewriteExternalRefs(refs, "t1", { kind: "delete", axis: "row", start: 0, end: 0 })?.A1, "=[[tbl:t1]]!B1+B2");
+  // A sort moves single cells but keeps ranges in place.
+  const sorted = rewriteExternalRefs(refs, "t1", { kind: "permute", axis: "row", order: [0, 2, 1], keepRanges: true });
+  assert.equal(sorted?.A1, "=[[tbl:t1]]!B3+B2");
+  assert.equal(sorted?.A2, "=SUM([[tbl:t1]]!A1:A3)");
+  const moved = rewriteExternalRefs(refs, "t1", { kind: "permute", axis: "row", order: [0, 2, 1] });
+  assert.equal(moved?.A2, "=SUM([[tbl:t1]]!A1:A2)");
+  assert.equal(moved?.A1, "=[[tbl:t1]]!B3+B2");
+
+  // A table's own edits move its own references, whether written plainly or with its id; other tables' stay.
+  const own = { colWidths: [100, 100], rowHeights: [28, 28, 28], cells: { A1: "=B1+[[tbl:me]]!B2+[[tbl:other]]!B2", B2: "1" }, styles: {}, tableId: "me" };
+  const grown = insertLines(own, "row", 0, 1);
+  assert.deepEqual(grown.cells, { A2: "=B2+[[tbl:me]]!B3+[[tbl:other]]!B2", B3: "1" });
+  assert.equal("tableId" in grown, false);
+  const shrunk = deleteLines({ ...own, cells: { A3: "=[[tbl:me]]!B1+[[tbl:other]]!B1" } }, "row", 0, 0);
+  assert.deepEqual(shrunk?.cells, { A2: "=#REF!+[[tbl:other]]!B1" });
+  assert.deepEqual(insertLines({ ...own, tableId: undefined }, "row", 0, 1).cells.A2, "=B2+[[tbl:me]]!B2+[[tbl:other]]!B2");
+
+  // Names: lowest free TableN, case-insensitive uniqueness.
+  assert.equal(defaultTableName([]), "Table1");
+  assert.equal(defaultTableName(["Table1", "table3", "Budget"]), "Table2");
+  assert.equal(isNameTaken(["Budget"], " budget "), true);
+  assert.equal(isNameTaken(["Budget"], "Costs"), false);
+
+  // getCellDisplay rebuilds linking tables when the index changes, and others not.
+  let version = 1;
+  linkTableEnv(env, () => version);
+  const linking = { A1: "=Budget!B2" };
+  const plain = { A1: "1" };
+  assert.equal(getCellDisplay(linking, 2, 2, "me")("A1"), "10");
+  assert.equal(getCellDisplay(linking, 2, 2, "me"), getCellDisplay(linking, 2, 2, "me"));
+  const before = getCellDisplay(linking, 2, 2, "me");
+  const plainBefore = getCellDisplay(plain, 2, 2, "me");
+  tables.t1.cells.B2 = "12";
+  version++;
+  assert.notEqual(getCellDisplay(linking, 2, 2, "me"), before);
+  assert.equal(getCellDisplay(linking, 2, 2, "me")("A1"), "12");
+  assert.equal(getCellDisplay(plain, 2, 2, "me"), plainBefore);
+}
+
+// Identity of tables saved without an id, and of copies
+{
+  const a = legacyTableId("page-1", "shape:abc");
+  assert.equal(a, legacyTableId("page-1", "shape:abc"));
+  assert.notEqual(a, legacyTableId("page-1", "shape:abd"));
+  assert.notEqual(a, legacyTableId("page-2", "shape:abc"));
+  assert.match(a, /^[A-Za-z0-9_-]+$/);
+  assert.equal(createCellDisplay({ A1: `=[[tbl:${a}]]!A1` }, 2, 2, { byId: (id) => (id === a ? { cells: { A1: "9" }, cols: 1, rows: 1 } : null), byName: () => null, nameOf: () => null })("A1"), "9");
+
+  // A copy's formulas that name its original follow the copy; other tables' stay.
+  const cells = { A1: "=[[tbl:old]]!B1+[[tbl:other]]!B1", A2: "=B1", A3: '="[[tbl:old]]!A1"' };
+  assert.deepEqual(retargetTableRefs(cells, new Map([["old", "new"]])), {
+    A1: "=[[tbl:new]]!B1+[[tbl:other]]!B1",
+    A2: "=B1",
+    A3: '="[[tbl:old]]!A1"',
+  });
+  assert.equal(retargetTableRefs(cells, new Map([["zzz", "new"]])), cells);
+
+  // Duplicating a page: new ids, unique names, links among the copied tables follow.
+  const page = {
+    document: {
+      store: {
+        "shape:1": { typeName: "shape", type: "table", props: { cells: { A1: "=[[tbl:t1]]!B1+[[tbl:other]]!B1" }, settings: { tableId: "t1", name: "Budget" } } },
+        "shape:2": { typeName: "shape", type: "table", props: { cells: { A1: "=[[tbl:t1]]!B1" }, settings: { tableId: "t2", name: "Table1" } } },
+        "shape:3": { typeName: "shape", type: "table", props: { cells: {}, settings: {} } },
+        "shape:4": { typeName: "shape", type: "rich-text", props: {} },
+      },
+    },
+  };
+  let n = 0;
+  const copy = freshenTableIdentities(page, ["Budget", "Table1"], () => `n${++n}`);
+  const store = copy.document.store;
+  assert.equal(store["shape:1"].props.settings.tableId, "n1");
+  assert.equal(store["shape:2"].props.settings.tableId, "n2");
+  assert.deepEqual([store["shape:1"].props.settings.name, store["shape:2"].props.settings.name], ["Table2", "Table3"]);
+  assert.equal(store["shape:1"].props.cells.A1, "=[[tbl:n1]]!B1+[[tbl:other]]!B1");
+  assert.equal(store["shape:2"].props.cells.A1, "=[[tbl:n1]]!B1");
+  assert.deepEqual(store["shape:3"].props.settings, {});
+  assert.equal(page.document.store["shape:1"].props.settings.tableId, "t1");
+}
 
 console.log("formula tests passed");

@@ -3,6 +3,12 @@ import { createFolder, getFolders, updateFolder } from "@/lib/db/folders";
 import { createNote, getNotes, updateNote } from "@/lib/db/notes";
 import { createPage, getPages, updatePage } from "@/lib/db/pages";
 import { isFolderOrDescendant, nextOrderValue } from "@/lib/dnd/sidebar";
+import { takenTableNames } from "@/lib/tables/index";
+import { freshenTableIdentities } from "@/lib/tables/tableRefs";
+
+// A copied canvas must not share table ids with the original.
+const withNewTableIds = (canvasData: object | null | undefined) =>
+  canvasData ? freshenTableIdentities(canvasData, takenTableNames(null), () => crypto.randomUUID()) : null;
 
 // Executes sidebar cut/copy/paste. The clipboard value itself lives in the
 // store.
@@ -48,7 +54,7 @@ async function duplicateNote(
     firstPage?.color ?? null,
   );
   if (note.content !== null || note.canvasData !== null) {
-    await updateNote(id, { content: note.content, canvasData: note.canvasData });
+    await updateNote(id, { content: note.content, canvasData: withNewTableIds(note.canvasData) });
   }
   return id;
 }
@@ -213,7 +219,7 @@ async function duplicatePage(
 ): Promise<string> {
   const id = await createPage(noteId, page.userId, page.title, order, page.color);
   if (page.content !== null || page.canvasData !== null) {
-    await updatePage(id, { content: page.content, canvasData: page.canvasData });
+    await updatePage(id, { content: page.content, canvasData: withNewTableIds(page.canvasData) });
   }
   return id;
 }

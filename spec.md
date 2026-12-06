@@ -568,7 +568,7 @@ Test steps:
 
 ### T24 Table names and references between tables
 
-Status: todo
+Status: done
 Depends on: T11, T13
 Tester: yes, formulas across tables and pages are observable
 
@@ -640,3 +640,4 @@ Test steps:
 - [x] T21 Filter
 - [x] T22 Fill handle and auto-fit width
 - [x] T23 Import and export CSV
+- [x] T24 Table names and references between tables

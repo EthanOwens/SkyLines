@@ -20,6 +20,7 @@ import {
   type RemoteNotebookData,
 } from "@/lib/db/notebooks";
 import { getPageRowById, upsertPageFromRemote, type RemotePageData } from "@/lib/db/pages";
+import { refreshTablePage } from "@/lib/tables/index";
 import {
   getStickyNoteRowById,
   upsertStickyNoteFromRemote,
@@ -277,6 +278,8 @@ async function applyPageChange(change: DocumentChange<DocumentData>): Promise<vo
   await applyDecision<Page, RemotePageData>(decision, "pages", local, remote, (r, dirty, syncedAt) =>
     upsertPageFromRemote(r, dirty, syncedAt),
   );
+  // Cross-table formulas read this page's tables from the index.
+  await refreshTablePage(remote.id, remote.userId).catch((e) => console.error("[sync/pull] table index refresh failed", e));
 }
 
 /** Same as applyFolderChange, for sticky notes. */

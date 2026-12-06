@@ -289,3 +289,25 @@ export async function softDeletePagesFromReconcile(pageIds: string[]): Promise<v
   }
   notifyDataChange("remote");
 }
+
+/** Live pages of live notes whose canvas holds a table; reads only, for building the table index. */
+export async function getTablePages(userId: string): Promise<Page[]> {
+  const db = await getDb();
+  const rows = await db.select<PageRow[]>(
+    `SELECT p.* FROM ${TABLE} p JOIN notes n ON n.id = p.note_id
+     WHERE p.user_id = $1 AND p.deleted_at IS NULL AND n.deleted_at IS NULL AND p.canvas_data LIKE '%"type":"table"%'`,
+    [userId],
+  );
+  return rows.map(rowToPage);
+}
+
+/** Every live page of a live note with its updated_at, without reading the canvases. */
+export async function getLivePageStamps(userId: string): Promise<{ id: string; updatedAt: number }[]> {
+  const db = await getDb();
+  const rows = await db.select<{ id: string; updated_at: number }[]>(
+    `SELECT p.id AS id, p.updated_at AS updated_at FROM ${TABLE} p JOIN notes n ON n.id = p.note_id
+     WHERE p.user_id = $1 AND p.deleted_at IS NULL AND n.deleted_at IS NULL`,
+    [userId],
+  );
+  return rows.map((r) => ({ id: r.id, updatedAt: r.updated_at }));
+}

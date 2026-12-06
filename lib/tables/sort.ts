@@ -33,7 +33,7 @@ export function sortedRows(first: number, last: number, valueOf: (row: number) =
     .map((entry) => entry.row);
 }
 
-export type SortResult = { ok: true; grid: GridWithSize } | { ok: false; reason: "merges" | "nothing" };
+export type SortResult = { ok: true; grid: GridWithSize; order: number[] } | { ok: false; reason: "merges" | "nothing" };
 
 // Sorts whole rows first..last by the values of `col`. Refuses when a merge touches those rows.
 export function sortRowsBy(
@@ -49,5 +49,5 @@ export function sortRowsBy(
   const sorted = sortedRows(first, last, (row) => valueOf(col, row), dir);
   const order = grid.rowHeights.map((_, i) => (i < first || i > last ? i : sorted[i - first]));
   if (order.every((old, i) => old === i)) return { ok: false, reason: "nothing" };
-  return { ok: true, grid: permuteLines(grid, "row", order, true) };
+  return { ok: true, grid: permuteLines(grid, "row", order, true), order };
 }

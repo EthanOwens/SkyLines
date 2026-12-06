@@ -39,6 +39,7 @@ import { useAppStore } from "@/stores/appStore";
 import type { Note, Page as PageType } from "@/types";
 import { RichTextShapeUtil, useCopyShapeReference, type RichTextShape } from "./RichTextShape";
 import { TableShapeUtil } from "./TableShape";
+import { attachTableIdentity, ensureTableIdentity } from "./table/tableIdentity";
 import {
   RichTextTool,
   installRichTextToolAutoReturn,
@@ -344,6 +345,7 @@ export function CanvasEditor({ note }: Props) {
         return;
       }
     }
+    if (snapshot?.document) ensureTableIdentity(editor, remote.id);
     if (snapshot?.document && loadFailedRef.current) {
       setLoadFailed(false);
       editor.updateInstanceState({ isReadonly: useAppStore.getState().initialSync === "pending" });
@@ -528,6 +530,11 @@ export function CanvasEditor({ note }: Props) {
         lastSnapshotRef.current = JSON.stringify(snapshot);
         void updatePage(page.id, { canvasData: snapshot as unknown as object });
       }
+      // Before the baseline, so ids given to old tables count as already saved and don't
+      // write the page just for being opened.
+      const detachTables = loadFailedRef.current
+        ? null
+        : attachTableIdentity(editor, { id: page.id, noteId: note.id, userId: note.userId });
       // Nothing is saved for a failed page, so there is no baseline to compare.
       lastSnapshotRef.current = loadFailedRef.current ? null : JSON.stringify(editor.getSnapshot());
       lastUpdatedAtRef.current = page.updatedAt;
@@ -645,6 +652,7 @@ export function CanvasEditor({ note }: Props) {
         setActiveCanvasEditor(null);
         if (editorRef.current === editor) editorRef.current = null;
         currentPageIdRef.current = null;
+        detachTables?.();
         stopEditingWatcher();
         stopStoreWatcher();
         stopReadonlyWatcher();

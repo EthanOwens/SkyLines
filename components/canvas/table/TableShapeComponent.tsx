@@ -59,6 +59,8 @@ import {
   takePendingNotice,
 } from "@/lib/tables/actions";
 import { mergeAt, mergeTarget, removeMergesIn, type Merge } from "@/lib/tables/merges";
+import { useTableIndexVersion } from "@/lib/tables/index";
+import { toDisplayFormula } from "@/lib/tables/tableRefs";
 import { NOTE_COLOR_SLOTS, getNotePaletteSize, noteColorVar } from "@/lib/colors/noteColors";
 import { cssColor, type CellColor, type CellStyle, type CellType } from "@/lib/tables/styles";
 import { suppressReenterEditAfterEndingSession } from "../RichTextTool";
@@ -114,7 +116,9 @@ export function TableShapeComponent({ shape }: { shape: TableShape }) {
     const id = setInterval(() => setClock((n) => n + 1), 30_000);
     return () => clearInterval(id);
   }, [volatile]);
-  const displayCell = getCellDisplay(cells, cols, rows);
+  // Re-render when another table (or a table name) changes, since formulas may read it.
+  useTableIndexVersion();
+  const displayCell = getCellDisplay(cells, cols, rows, shape.props.settings.tableId);
   const merges = shape.props.settings.merges ?? NO_MERGES;
   const hiddenRowList = shape.props.settings.hiddenRows ?? NO_HIDDEN;
   const hiddenColList = shape.props.settings.hiddenCols ?? NO_HIDDEN;
@@ -244,7 +248,7 @@ export function TableShapeComponent({ shape }: { shape: TableShape }) {
     if (type === "checkbox") return;
     closingInputRef.current = false;
     select(pos);
-    const value = (type === "date" ? undefined : initial) ?? cells[cellKey(pos.col, pos.row)] ?? "";
+    const value = (type === "date" ? undefined : initial) ?? toDisplayFormula(cells[cellKey(pos.col, pos.row)] ?? "");
     setDraft({ ...pos, value, caret: value.length, from: "cell", pointed: null });
   }
 

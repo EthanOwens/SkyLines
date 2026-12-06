@@ -16,6 +16,7 @@ import {
   TABLE_HEADER_HEIGHT,
   getCellDisplay,
   moveLines,
+  moveOrder,
   sum,
   withSize,
   type Axis,
@@ -131,7 +132,10 @@ export function startMove({ editor, shapeId, e, handle, axis, start, end, setMov
     if (to === start) return;
     const current = editor.getShape<TableShape>(shapeId);
     if (!current) return;
-    applyGrid(editor, shapeId, moveLines(gridOf(current.props), axis, start, end, to), `move table ${axis}`);
+    const count = axis === "col" ? current.props.colWidths.length : current.props.rowHeights.length;
+    applyGrid(editor, shapeId, moveLines(gridOf(current.props), axis, start, end, to), `move table ${axis}`, [
+      { kind: "permute", axis, order: moveOrder(count, start, end, to) },
+    ]);
     onMoved(to, to + (end - start));
   };
   handle.addEventListener("pointermove", onMove);
@@ -258,7 +262,7 @@ export function autoFitColumns(editor: Editor, shapeId: TLShapeId, columns: numb
   const ctx = document.createElement("canvas").getContext("2d");
   if (!latest || !ctx) return;
   const { cells, styles, colWidths, rowHeights, settings } = latest.props;
-  const display = getCellDisplay(cells, colWidths.length, rowHeights.length);
+  const display = getCellDisplay(cells, colWidths.length, rowHeights.length, settings.tableId);
   const hiddenRows = new Set([...(settings.hiddenRows ?? []), ...(settings.filteredRows ?? [])]);
   const hiddenCols = new Set(settings.hiddenCols ?? []);
   const merges = settings.merges ?? [];

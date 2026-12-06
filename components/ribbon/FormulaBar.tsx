@@ -7,6 +7,8 @@ import { FormulaSuggestions, useFormulaSuggest } from "@/components/canvas/table
 import { focusTableGrid, setCellValue } from "@/lib/tables/actions";
 import { cellKey, columnLabel } from "@/lib/tables/formula";
 import { isPointing } from "@/lib/tables/formulaEdit";
+import { useTableIndexVersion } from "@/lib/tables/index";
+import { toDisplayFormula } from "@/lib/tables/tableRefs";
 import type { Pos } from "@/lib/tables/grid";
 import { useAppStore } from "@/stores/appStore";
 
@@ -16,11 +18,14 @@ export function FormulaBar({ editor, shapeId, anchor }: { editor: Editor; shapeI
   const inputRef = useRef<HTMLInputElement | null>(null);
   const draft = useAppStore((s) => (s.tableDraft?.shapeId === shapeId ? s.tableDraft : null));
   const key = cellKey(anchor.col, anchor.row);
-  const raw = useValue("formula bar: raw text", () => editor.getShape<TableShape>(shapeId)?.props.cells[key] ?? "", [
+  const stored = useValue("formula bar: raw text", () => editor.getShape<TableShape>(shapeId)?.props.cells[key] ?? "", [
     editor,
     shapeId,
     key,
   ]);
+  // Formulas show table names, not the ids they are stored with; a rename re-renders through the index version.
+  useTableIndexVersion();
+  const raw = toDisplayFormula(stored);
   const suggest = useFormulaSuggest(draft?.value ?? null, draft?.caret ?? 0, draft?.from === "bar");
   const at = draft ?? { col: anchor.col, row: anchor.row };
 
