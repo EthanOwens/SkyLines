@@ -462,7 +462,7 @@ Test steps:
 
 ### T19 Links and comments in cells
 
-Status: todo
+Status: done
 Depends on: T7
 Tester: yes, stored link/comment fields and the follow action are observable
 
@@ -635,3 +635,4 @@ Test steps:
 - [x] T16 Formula bar and selection summary
 - [x] T17 Checkbox and date cells
 - [x] T18 Dropdown cells with editable option lists
+- [x] T19 Links and comments in cells

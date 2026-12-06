@@ -83,6 +83,8 @@ interface AppState {
   mergeRequest: { shapeId: TLShapeId; range: Range } | null;
   // The dropdown list dialog: "apply" also gives the selection the chosen list.
   dropdownRequest: { shapeId: TLShapeId; mode: "apply" | "edit" } | null;
+  // The link or comment dialog for the selected cell of a table.
+  cellLinkRequest: { shapeId: TLShapeId; mode: "link" | "comment" } | null;
 
   // Where the click that started editing a shape landed, so RichTextShape can
   // put the cursor there. Read once and cleared; never set for new shapes.
@@ -141,6 +143,7 @@ interface AppState {
   setTableDraft: (draft: TableDraft | null) => void;
   setMergeRequest: (request: AppState["mergeRequest"]) => void;
   setDropdownRequest: (request: AppState["dropdownRequest"]) => void;
+  setCellLinkRequest: (request: AppState["cellLinkRequest"]) => void;
   setPendingEditClickPoint: (point: AppState["pendingEditClickPoint"]) => void;
   setIsHistoryNavigation: (value: boolean) => void;
   setAvailableThemes: (themes: Theme[]) => void;
@@ -178,6 +181,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   tableDraft: null,
   mergeRequest: null,
   dropdownRequest: null,
+  cellLinkRequest: null,
   pendingEditClickPoint: null,
   noteHistory: [],
   historyIndex: -1,
@@ -231,6 +235,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   setTableDraft: (tableDraft) => set({ tableDraft }),
   setMergeRequest: (mergeRequest) => set({ mergeRequest }),
   setDropdownRequest: (dropdownRequest) => set({ dropdownRequest }),
+  setCellLinkRequest: (cellLinkRequest) => set({ cellLinkRequest }),
   setPendingEditClickPoint: (pendingEditClickPoint) => set({ pendingEditClickPoint }),
   setIsHistoryNavigation: (value) => set({ isHistoryNavigation: value }),
   setAvailableThemes: (availableThemes) => set({ availableThemes }),

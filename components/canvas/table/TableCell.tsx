@@ -1,4 +1,7 @@
-import { memo, type KeyboardEvent as ReactKeyboardEvent, type Ref } from "react";
+import { memo, useState, type KeyboardEvent as ReactKeyboardEvent, type Ref } from "react";
+import { createPortal } from "react-dom";
+import { parseReference } from "@/lib/references/format";
+import { useResolvedReference } from "@/lib/references/useResolvedReference";
 import { cellKey } from "@/lib/tables/formula";
 import type { RuleStyle } from "@/lib/tables/conditional";
 import { cssColor, type BorderStyle, type CellStyle, type CellType } from "@/lib/tables/styles";
@@ -11,6 +14,12 @@ function edgeCss(style: BorderStyle | undefined, fallback: string | undefined) {
   if (style === "thin") return "1px solid var(--foreground)";
   if (style === "thick") return "3px solid var(--foreground)";
   return fallback;
+}
+
+// An empty linked cell shows where it points.
+function LinkFallback({ link }: { link: string }) {
+  const resolved = useResolvedReference(parseReference(link));
+  return <>{resolved ? resolved.title : link}</>;
 }
 
 type TableCellProps = {
@@ -88,6 +97,10 @@ export const TableCell = memo(function TableCell({
   const isCheckbox = cellType === "checkbox";
   const hAlign = cellStyle?.hAlign ?? (isCheckbox ? "center" : "left");
   const merged = spanCols > 1 || spanRows > 1;
+  const link = cellStyle?.link;
+  const comment = cellStyle?.comment;
+  const linked = !!link && !isCheckbox;
+  const [tip, setTip] = useState<{ x: number; y: number } | null>(null);
   const rangeTint = "color-mix(in srgb, var(--ring) 18%, transparent)";
   return (
     <div
@@ -99,7 +112,18 @@ export const TableCell = memo(function TableCell({
       data-border-right={borderRight}
       data-border-bottom={borderBottom}
       data-border-left={borderLeft}
+      data-cell-link={link}
+      data-cell-comment={comment}
       onDoubleClick={isCheckbox ? undefined : () => onStartEdit(col, row)}
+      onPointerOver={
+        comment
+          ? (e) => {
+              const rect = e.currentTarget.getBoundingClientRect();
+              setTip({ x: rect.left, y: rect.bottom + 2 });
+            }
+          : undefined
+      }
+      onPointerOut={comment ? () => setTip(null) : undefined}
       style={{
         position: "relative",
         // Explicit placement, offset by the header track; other cells auto-place around it.
@@ -116,8 +140,8 @@ export const TableCell = memo(function TableCell({
         justifyContent: H_ALIGN[hAlign],
         fontWeight: ruleStyle?.bold || cellStyle?.bold || tableBold ? 700 : undefined,
         fontStyle: cellStyle?.italic ? "italic" : undefined,
-        textDecoration: cellStyle?.strike ? "line-through" : undefined,
-        color: textColor ? cssColor(textColor) : undefined,
+        textDecoration: [cellStyle?.strike && "line-through", linked && "underline"].filter(Boolean).join(" ") || undefined,
+        color: linked ? "var(--primary)" : textColor ? cssColor(textColor) : undefined,
         fontSize: cellStyle?.fontSize,
         whiteSpace: wrap ? "normal" : "nowrap",
         overflowWrap: wrap ? "anywhere" : undefined,
@@ -203,6 +227,10 @@ export const TableCell = memo(function TableCell({
             {"▾"}
           </span>
         </>
+      ) : display === "" && linked ? (
+        <span data-cell-link-text="" style={{ minWidth: 0, overflow: "hidden", textOverflow: "ellipsis" }}>
+          <LinkFallback link={link} />
+        </span>
       ) : spill > 0 ? (
         <span
           data-cell-spill={spill}
@@ -217,6 +245,49 @@ export const TableCell = memo(function TableCell({
       ) : (
         display
       )}
+      {comment && (
+        <span
+          data-cell-comment-marker=""
+          aria-hidden="true"
+          style={{
+            position: "absolute",
+            top: 0,
+            right: 0,
+            width: 0,
+            height: 0,
+            borderTop: "7px solid var(--destructive, #dc2626)",
+            borderLeft: "7px solid transparent",
+            pointerEvents: "none",
+          }}
+        />
+      )}
+      {comment &&
+        tip &&
+        createPortal(
+          <div
+            data-cell-comment-tip=""
+            role="tooltip"
+            style={{
+              position: "fixed",
+              left: tip.x,
+              top: tip.y,
+              zIndex: 10000,
+              maxWidth: 260,
+              padding: "4px 8px",
+              borderRadius: 6,
+              fontSize: 12,
+              whiteSpace: "pre-wrap",
+              pointerEvents: "none",
+              background: "var(--popover, var(--background))",
+              color: "var(--popover-foreground, var(--foreground))",
+              border: "1px solid var(--border)",
+              boxShadow: "0 4px 16px rgba(0,0,0,0.25)",
+            }}
+          >
+            {comment}
+          </div>,
+          document.body,
+        )}
     </div>
   );
 });

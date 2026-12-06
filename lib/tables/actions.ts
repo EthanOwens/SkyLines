@@ -23,6 +23,7 @@ import {
   type Range,
 } from "./grid.ts";
 import { decimalsPatch } from "./format.ts";
+import { cellLinkTarget } from "./link.ts";
 import { cleanLists, dropListReferences, renameInCells, renameOption, replaceList } from "./lists.ts";
 import { addMerge, expandToMerges, hasHiddenContent, mergeAt, mergeTarget, removeMergesIn, type Merge } from "./merges.ts";
 import { applyBorders, patchStyles, type BorderMode, type CellStyle, type CellType, type DropdownList, type StylePatch, type TableSettings } from "./styles.ts";
@@ -245,6 +246,35 @@ export function applyStyle(editor: Editor, shapeId: TLShapeId, patch: StylePatch
     type: "table",
     props: { styles: patchStyles(latest.props.styles, sel.ranges, patch) },
   });
+}
+
+// Links every selected cell, or unlinks them with undefined. One undo step.
+export function setCellLink(editor: Editor, shapeId: TLShapeId, link: string | undefined) {
+  applyStyle(editor, shapeId, { link });
+}
+
+// The comment belongs to the anchor cell alone. One undo step.
+export function setCellComment(editor: Editor, shapeId: TLShapeId, comment: string | undefined) {
+  const sel = selectionFor(editor, shapeId);
+  const latest = editor.getShape<TableShape>(shapeId);
+  if (!sel || !latest) return;
+  const { col, row } = sel.anchor;
+  editor.markHistoryStoppingPoint("table cell comment");
+  editor.updateShape<TableShape>({
+    id: shapeId,
+    type: "table",
+    props: { styles: patchStyles(latest.props.styles, [{ c0: col, c1: col, r0: row, r1: row }], { comment }) },
+  });
+}
+
+// The event lets a test see the follow without a browser opening.
+export async function followCellLink(link: string | undefined) {
+  const target = cellLinkTarget(link);
+  if (!target) return;
+  window.dispatchEvent(new CustomEvent("table-cell-link-follow", { detail: { link } }));
+  const { openReference, openWebLink } = await import("@/lib/references/navigate");
+  if (target.kind === "reference") await openReference(target.reference);
+  else await openWebLink(target.href);
 }
 
 // Replaces the conditional formatting rules. One undo step.

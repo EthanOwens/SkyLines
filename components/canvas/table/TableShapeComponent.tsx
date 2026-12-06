@@ -35,6 +35,9 @@ import {
   applyStyle,
   clearRanges,
   deleteAtSelection,
+  followCellLink,
+  setCellComment,
+  setCellLink,
   insertAtSelection,
   insertLine as insertLineAction,
   mergeSelection,
@@ -72,6 +75,8 @@ function styleShortcut(e: ReactKeyboardEvent) {
   if (e.shiftKey && key === "x") return "strike";
   return null;
 }
+
+const isLinkShortcut = (e: ReactKeyboardEvent) => (e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "k";
 
 export function TableShapeComponent({ shape }: { shape: TableShape }) {
   const editor = useTldrawEditor();
@@ -230,6 +235,10 @@ export function TableShapeComponent({ shape }: { shape: TableShape }) {
       { label: "Clear", run: () => setCellValue(editor, shape.id, pos, "") },
     ];
     setMenu({ x: rect.left, y: rect.bottom, header: null, items });
+  }
+
+  function openCellDialog(mode: "link" | "comment") {
+    useAppStore.getState().setCellLinkRequest({ shapeId: shape.id, mode });
   }
 
   function finishEdit(move: Pos | null, save: boolean) {
@@ -477,6 +486,13 @@ export function TableShapeComponent({ shape }: { shape: TableShape }) {
     } else if (target.closest("input")) {
       return;
     }
+    const followModifier = /Mac/i.test(navigator.platform) ? e.metaKey : e.ctrlKey;
+    if (e.button === 0 && followModifier && styles[cellKey(pos.col, pos.row)]?.link) {
+      select(pos);
+      gridRef.current?.focus();
+      void followCellLink(styles[cellKey(pos.col, pos.row)].link);
+      return;
+    }
     if (e.button === 2 && inSelection(pos)) return;
     select(pos, e.button === 0 && e.shiftKey);
     gridRef.current?.focus();
@@ -537,6 +553,11 @@ export function TableShapeComponent({ shape }: { shape: TableShape }) {
     const shortcut = styleShortcut(e);
     if (shortcut) {
       toggleStyle(editor, shape.id, shortcut);
+      e.preventDefault();
+      return;
+    }
+    if (isLinkShortcut(e)) {
+      openCellDialog("link");
       e.preventDefault();
       return;
     }
@@ -754,6 +775,18 @@ export function TableShapeComponent({ shape }: { shape: TableShape }) {
       },
     ],
   };
+  const hasComment = !!anchor.comment;
+  const linkMenu: TableMenuItem[] = [
+    { label: "Link", run: () => openCellDialog("link") },
+    ...(anchor.link ? [{ label: "Remove link", run: () => setCellLink(editor, shape.id, undefined) }] : []),
+    {
+      label: "Comment",
+      children: [
+        { label: hasComment ? "Edit comment" : "Add comment", run: () => openCellDialog("comment") },
+        { label: "Delete comment", disabled: !hasComment, run: () => setCellComment(editor, shape.id, undefined) },
+      ],
+    },
+  ];
   const menuItems: TableMenuItem[] =
     headerKind && headerKind !== "all"
       ? lineMenu
@@ -761,6 +794,7 @@ export function TableShapeComponent({ shape }: { shape: TableShape }) {
           ...lineMenu,
           { separator: true },
           formatMenu,
+          ...linkMenu,
           { separator: true },
           { label: "Cut", run: () => void copyFromMenu(true) },
           { label: "Copy", run: () => void copyFromMenu(false) },
@@ -777,7 +811,7 @@ export function TableShapeComponent({ shape }: { shape: TableShape }) {
           onGridKeyDown(e);
           const isSelectAll = (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "a";
           const passesToTldraw =
-            !editingCell && !isSelectAll && !styleShortcut(e) && (e.ctrlKey || e.metaKey || e.key === "Escape");
+            !editingCell && !isSelectAll && !styleShortcut(e) && !isLinkShortcut(e) && (e.ctrlKey || e.metaKey || e.key === "Escape");
           if (isEditing && !passesToTldraw) e.stopPropagation();
         }}
         onKeyUp={isEditing ? (e) => e.stopPropagation() : undefined}

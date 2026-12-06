@@ -20,6 +20,7 @@ import {
   type TLDefaultSizeStyle,
 } from "@tldraw/tldraw";
 import { resumeEditingWithRichTextTool, switchToToolExplicitly } from "@/components/canvas/RichTextTool";
+import { CellLinkDialog } from "@/components/canvas/table/CellLinkDialog";
 import { DropdownListDialog } from "./DropdownListDialog";
 import { TableMergeConfirm } from "./TableMergeConfirm";
 import { TableTab } from "./TableTab";
@@ -130,6 +131,7 @@ function InsertTab() {
   const activeEditor = useAppStore((s) => s.activeEditor);
   const activeCanvasEditor = useAppStore((s) => s.activeCanvasEditor);
   const requestLinkDialog = useAppStore((s) => s.requestLinkDialog);
+  const activeTable = useAppStore((s) => s.activeTable);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const liveState = useEditorState({
@@ -154,7 +156,8 @@ function InsertTab() {
   }
 
   function setLink() {
-    if (activeEditor) requestLinkDialog();
+    if (activeTable) useAppStore.getState().setCellLinkRequest({ shapeId: activeTable.shapeId, mode: "link" });
+    else if (activeEditor) requestLinkDialog();
   }
 
   function insertTable() {
@@ -186,7 +189,7 @@ function InsertTab() {
       >
         <ImageIcon className="h-3.5 w-3.5" />
       </FormatBtn>
-      <FormatBtn tip="Insert link" active={state.link !== null} disabled={disabledAll} onClick={setLink}>
+      <FormatBtn tip="Insert link" active={!activeTable && state.link !== null} disabled={disabledAll && !activeTable} onClick={setLink}>
         <LinkIcon className="h-3.5 w-3.5" />
       </FormatBtn>
       <input ref={fileInputRef} type="file" accept="image/*" className="hidden" onChange={insertImage} />
@@ -649,6 +652,7 @@ export function Ribbon() {
       <StickyNotesHome open={stickyHomeOpen} onOpenChange={setStickyHomeOpen} />
       <TableMergeConfirm />
       <DropdownListDialog />
+      <CellLinkDialog />
       <div className="flex h-9 items-center gap-1 border-b border-border px-2">
         {tabs.map((tab) => (
           <button

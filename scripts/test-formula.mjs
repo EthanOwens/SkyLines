@@ -10,6 +10,7 @@ import {
   summarizeSelection,
 } from "../lib/tables/formulaEdit.ts";
 import { deleteLines, getCellDisplay, insertLines, moveLines, toTsv } from "../lib/tables/grid.ts";
+import { cellLinkTarget, normalizeCellLink, normalizeComment } from "../lib/tables/link.ts";
 import {
   applyCellType,
   cellDisplay,
@@ -707,6 +708,31 @@ assert.equal(sanitizeStyle("x"), undefined);
   assert.equal(recolorOption(list, 0, "#112233").options[0].color, "#112233");
   assert.ok(noUndefined(recolorOption(list, 0, undefined)));
   assert.ok(noUndefined(dd.styles) && noUndefined(own.styles) && noUndefined(dd.columnTypes));
+}
+
+{
+  assert.equal(normalizeCellLink("  https://example.com/a  "), "https://example.com/a");
+  assert.equal(normalizeCellLink("mailto:a@b.co"), "mailto:a@b.co");
+  assert.equal(normalizeCellLink("example.com/x"), "https://example.com/x");
+  assert.equal(normalizeCellLink("skylines://note/abc"), "skylines://note/abc");
+  for (const bad of ["", "   ", "javascript:alert(1)", "hello world", "ftp://x.com", "skylines://nope/1"]) {
+    assert.equal(normalizeCellLink(bad), null, bad);
+  }
+  assert.deepEqual(cellLinkTarget("skylines://note/abc"), { kind: "reference", reference: { kind: "note", id: "abc" } });
+  assert.deepEqual(cellLinkTarget("https://example.com"), { kind: "web", href: "https://example.com" });
+  assert.equal(cellLinkTarget("javascript:x"), null);
+  assert.equal(cellLinkTarget(undefined), null);
+  assert.equal(normalizeComment("  check \n"), "check");
+  assert.equal(normalizeComment("   "), undefined);
+
+  // Removing a link or comment deletes the key, so nothing undefined is saved.
+  const a1 = { c0: 0, c1: 0, r0: 0, r1: 0 };
+  const linked = patchStyles({}, [a1], { link: "https://example.com", comment: "check" });
+  assert.deepEqual(linked, { A1: { link: "https://example.com", comment: "check" } });
+  const unlinked = patchStyles(linked, [a1], { link: undefined });
+  assert.deepEqual(unlinked, { A1: { comment: "check" } });
+  assert.ok(!("link" in unlinked.A1));
+  assert.deepEqual(patchStyles(unlinked, [a1], { comment: undefined }), {});
 }
 
 console.log("formula tests passed");
