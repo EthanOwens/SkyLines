@@ -10,6 +10,7 @@ import {
   summarizeSelection,
 } from "../lib/tables/formulaEdit.ts";
 import { deleteLines, getCellDisplay, insertLines, moveLines, toTsv } from "../lib/tables/grid.ts";
+import { extendLine, fillRange } from "../lib/tables/fill.ts";
 import { compareValues, sortRowsBy, sortedRows } from "../lib/tables/sort.ts";
 import {
   buildFilter,
@@ -861,6 +862,103 @@ assert.equal(sanitizeStyle("x"), undefined);
   const sortedFilt = sortRowsBy(filt, 1, 3, 0, "asc", (c, r) => sortGrid.cells[cellKey(c, r)] ?? "");
   assert.deepEqual(sortedFilt.grid.filteredRows, [1]);
   assert.deepEqual(sortedFilt.grid.filters, { 1: { values: ["done"] } });
+}
+
+// Fill handle series.
+{
+  const fill = (values, count, { copy = false, reverse = false } = {}) => {
+    const n = values.length;
+    const lines = values.map((value, i) => ({ value, index: reverse ? 10 + i : i }));
+    const source = reverse ? [...lines].reverse() : lines;
+    const targets = Array.from({ length: count }, (_, k) => (reverse ? 10 - 1 - k : n + k));
+    return extendLine(source, targets, copy, "row", reverse).map((f) => f.value);
+  };
+  assert.deepEqual(fill(["1", "2"], 3), ["3", "4", "5"]);
+  assert.deepEqual(fill(["5"], 3), ["5", "5", "5"]);
+  assert.deepEqual(fill(["2", "4", "6"], 2), ["8", "10"]);
+  assert.deepEqual(fill(["10", "7"], 2), ["4", "1"]);
+  assert.deepEqual(fill(["0.1", "0.2"], 2), ["0.3", "0.4"]);
+  assert.deepEqual(fill(["1", "2", "4"], 4), ["1", "2", "4", "1"]);
+  assert.deepEqual(fill(["1", "2"], 4, { copy: true }), ["1", "2", "1", "2"]);
+  assert.deepEqual(fill(["Item 1"], 2), ["Item 2", "Item 3"]);
+  assert.deepEqual(fill(["Item 08"], 3), ["Item 09", "Item 10", "Item 11"]);
+  assert.deepEqual(fill(["Q1", "Q3"], 2), ["Q5", "Q7"]);
+  assert.deepEqual(fill(["a 1", "b 2"], 2), ["a 1", "b 2"]);
+  assert.deepEqual(fill(["Item 1"], 2, { copy: true }), ["Item 1", "Item 1"]);
+  assert.deepEqual(fill(["Mon"], 3), ["Tue", "Wed", "Thu"]);
+  assert.deepEqual(fill(["Sat"], 3), ["Sun", "Mon", "Tue"]);
+  assert.deepEqual(fill(["Monday", "Wednesday"], 2), ["Friday", "Sunday"]);
+  assert.deepEqual(fill(["January"], 2), ["February", "March"]);
+  assert.deepEqual(fill(["nov"], 3), ["dec", "jan", "feb"]);
+  assert.deepEqual(fill(["DEC"], 2), ["JAN", "FEB"]);
+  assert.deepEqual(fill(["Apr", "May"], 2), ["Jun", "Jul"]);
+  assert.deepEqual(fill(["May"], 1), ["June"]);
+  assert.deepEqual(fill(["Mon", "Foo"], 2), ["Mon", "Foo"]);
+  assert.deepEqual(fill(["2024-02-27"], 3), ["2024-02-28", "2024-02-29", "2024-03-01"]);
+  assert.deepEqual(fill(["2024-01-01", "2024-01-08"], 2), ["2024-01-15", "2024-01-22"]);
+  assert.deepEqual(fill(["2024-01-01", "2024-01-03", "2024-01-09"], 2), ["2024-01-01", "2024-01-03"]);
+  assert.deepEqual(fill(["x", "y"], 3), ["x", "y", "x"]);
+  assert.deepEqual(fill(["", "1"], 2), ["", "1"]);
+  // Dragging up or left continues backwards, and repeats start from the cell nearest the targets.
+  assert.deepEqual(fill(["3", "4"], 2, { reverse: true }), ["2", "1"]);
+  assert.deepEqual(fill(["Tue"], 2, { reverse: true }), ["Mon", "Sun"]);
+  assert.deepEqual(fill(["Item 3"], 2, { reverse: true }), ["Item 2", "Item 1"]);
+  assert.deepEqual(fill(["x", "y"], 3, { reverse: true }), ["y", "x", "y"]);
+  assert.deepEqual(fill(["1", "2"], 2, { reverse: true, copy: true }), ["2", "1"]);
+  assert.deepEqual(fill(["5"], 2, { reverse: true }), ["5", "5"]);
+  // Formulas shift by the real distance and ignore series detection.
+  const formulas = extendLine([{ value: "=A1*2", index: 0 }], [1, 2], false, "row").map((f) => f.value);
+  assert.deepEqual(formulas, ["=A2*2", "=A3*2"]);
+  assert.deepEqual(extendLine([{ value: "=A1+$B$1", index: 0 }], [1], false, "col").map((f) => f.value), ["=B1+$B$1"]);
+  assert.deepEqual(extendLine([{ value: "=A5", index: 4 }], [3, 2], false, "row").map((f) => f.value), ["=A4", "=A3"]);
+  assert.deepEqual(
+    extendLine([{ value: "=A1", index: 0 }, { value: "=A2", index: 1 }], [2, 3], true, "row").map((f) => f.value),
+    ["=A3", "=A4"],
+  );
+  // A hidden row between the source and its target still counts in the formula shift.
+  assert.deepEqual(extendLine([{ value: "=A1", index: 0 }], [2], false, "row").map((f) => f.value), ["=A3"]);
+
+  // A 2-D fill goes line by line, copies styles and clears target cells the source leaves empty.
+  const bold = { bold: true };
+  const grid = {
+    cells: { A1: "1", B1: "Mon", A2: "2", B2: "Tue", A4: "old", C3: "keep" },
+    styles: { A1: bold, A4: { italic: true } },
+  };
+  const down = fillRange({
+    ...grid,
+    source: { c0: 0, c1: 1, r0: 0, r1: 1 },
+    axis: "row",
+    reverse: false,
+    sourceLines: [0, 1],
+    targetLines: [2, 3, 4],
+    copyOnly: false,
+  });
+  assert.deepEqual(down.cells, { A1: "1", B1: "Mon", A2: "2", B2: "Tue", A3: "3", B3: "Wed", A4: "4", B4: "Thu", A5: "5", B5: "Fri", C3: "keep" });
+  assert.deepEqual(down.styles, { A1: bold, A3: bold, A5: bold });
+  assert.equal(grid.cells.A4, "old");
+  const left = fillRange({
+    cells: { C1: "=C2", D1: "x" },
+    styles: {},
+    source: { c0: 2, c1: 3, r0: 0, r1: 0 },
+    axis: "col",
+    reverse: true,
+    sourceLines: [2, 3],
+    targetLines: [1, 0],
+    copyOnly: false,
+  });
+  assert.deepEqual(left.cells, { C1: "=C2", D1: "x", B1: "x", A1: "=A2" });
+  // A skipped (hidden) target line is simply absent from targetLines; the series continues over the visible ones.
+  const skip = fillRange({
+    cells: { A1: "1", A2: "2" },
+    styles: {},
+    source: { c0: 0, c1: 0, r0: 0, r1: 1 },
+    axis: "row",
+    reverse: false,
+    sourceLines: [0, 1],
+    targetLines: [2, 4],
+    copyOnly: false,
+  });
+  assert.deepEqual(skip.cells, { A1: "1", A2: "2", A3: "3", A5: "4" });
 }
 
 console.log("formula tests passed");

@@ -7,6 +7,7 @@ import { useAppStore } from "@/stores/appStore";
 import { applyCellType, cleanColumnTypes, toggledCheckbox, type ColumnTypes } from "./cellType.ts";
 import { pasteOffset, type ClipBlock } from "./clipboard.ts";
 import { cleanRules, parseRules, type ConditionalRule } from "./conditional.ts";
+import { fillRange, fillTarget, type FillPlan } from "./fill.ts";
 import { cellKey, shiftFormula } from "./formula.ts";
 import {
   MAX_COLUMNS,
@@ -194,6 +195,47 @@ export function pasteBlock(editor: Editor, shapeId: TLShapeId, block: ClipBlock,
     c1: Math.min(MAX_COLUMNS - 1, origin.col + blockCols - 1),
     r1: Math.min(MAX_ROWS - 1, origin.row + block.rows.length - 1),
   };
+}
+
+// Extends `source` along the plan's axis as one undo step, growing the grid within its limits.
+// Hidden and filtered lines are skipped and don't use up the series. Returns the source plus
+// the filled cells, or null when nothing was filled (merges in the way, or no visible target).
+export function fillSelection(editor: Editor, shapeId: TLShapeId, source: Range, plan: FillPlan, copyOnly: boolean): Range | null {
+  const latest = editor.getShape<TableShape>(shapeId);
+  if (!latest) return null;
+  const { settings } = latest.props;
+  const horizontal = plan.axis === "col";
+  const limit = (horizontal ? MAX_COLUMNS : MAX_ROWS) - 1;
+  const target = fillTarget(source, plan, limit);
+  if (target.c0 > target.c1 || target.r0 > target.r1) return null;
+  const covered = { c0: Math.min(source.c0, target.c0), c1: Math.max(source.c1, target.c1), r0: Math.min(source.r0, target.r0), r1: Math.max(source.r1, target.r1) };
+  if ((settings.merges ?? []).some((m) => m.c0 <= covered.c1 && m.c1 >= covered.c0 && m.r0 <= covered.r1 && m.r1 >= covered.r0)) {
+    notifyTable(shapeId, "Can't fill across merged cells. Unmerge them first.");
+    return null;
+  }
+  let grid: Grid = gridOf(latest.props);
+  const size = horizontal ? grid.colWidths.length : grid.rowHeights.length;
+  const need = (horizontal ? target.c1 : target.r1) + 1;
+  if (need > size) grid = insertLines(grid, plan.axis, size, need - size);
+  const hidden = new Set(horizontal ? settings.hiddenCols ?? [] : [...(settings.hiddenRows ?? []), ...(settings.filteredRows ?? [])]);
+  const visible = (from: number, to: number) => span(from, to).filter((i) => !hidden.has(i));
+  const [s0, s1] = horizontal ? [source.c0, source.c1] : [source.r0, source.r1];
+  const [t0, t1] = horizontal ? [target.c0, target.c1] : [target.r0, target.r1];
+  const sourceLines = visible(s0, s1);
+  const targetLines = plan.reverse ? visible(t0, t1).reverse() : visible(t0, t1);
+  if (!sourceLines.length || !targetLines.length) return null;
+  const { cells, styles } = fillRange({
+    cells: grid.cells,
+    styles: grid.styles,
+    source,
+    axis: plan.axis,
+    reverse: plan.reverse,
+    sourceLines,
+    targetLines,
+    copyOnly,
+  });
+  applyGrid(editor, shapeId, withSize({ ...grid, cells, styles }), "fill table cells");
+  return covered;
 }
 
 // The store's selection for this table, clamped to the grid, as ranges. Null when another

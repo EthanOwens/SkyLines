@@ -526,7 +526,7 @@ Test steps:
 
 ### T22 Fill handle and auto-fit width
 
-Status: todo
+Status: done
 Depends on: T13, T20
 Tester: yes, scripted drags of the handle and resulting values are observable; feel is manual
 
@@ -638,3 +638,4 @@ Test steps:
 - [x] T19 Links and comments in cells
 - [x] T20 Sort and hide rows and columns
 - [x] T21 Filter
+- [x] T22 Fill handle and auto-fit width

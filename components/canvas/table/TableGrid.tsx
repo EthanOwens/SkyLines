@@ -41,6 +41,9 @@ type TableGridProps = {
   inSelection: (pos: Pos) => boolean;
   editingCell: (Pos & { value: string }) | null;
   inputRef: Ref<HTMLInputElement>;
+  // Where the fill handle sits (the selection's bottom-right corner), or null when it is hidden.
+  fillHandle: { left: number; top: number } | null;
+  onAutoFit: (col: number) => void;
   onPointerDownCapture: (e: React.PointerEvent<HTMLElement>) => void;
   onTouchEndCapture: TouchEventHandler<HTMLElement> | undefined;
   onStartEdit: (col: number, row: number) => void;
@@ -120,6 +123,8 @@ export function TableGrid({
   inSelection,
   editingCell,
   inputRef,
+  fillHandle,
+  onAutoFit,
   onPointerDownCapture,
   onTouchEndCapture,
   onStartEdit,
@@ -156,6 +161,7 @@ export function TableGrid({
             <div
               data-resize="col"
               data-index={c}
+              onDoubleClick={() => onAutoFit(c)}
               style={{ ...resizeHandleStyle, right: -3, top: 0, width: 6, height: "100%", cursor: "col-resize" }}
             />
           )}
@@ -229,6 +235,23 @@ export function TableGrid({
           })}
         </div>
       ))}
+      {fillHandle && (
+        <div
+          data-fill-handle=""
+          style={{
+            position: "absolute",
+            zIndex: 4,
+            left: fillHandle.left - 5,
+            top: fillHandle.top - 5,
+            width: 7,
+            height: 7,
+            boxSizing: "border-box",
+            background: "var(--ring)",
+            border: "1px solid var(--background)",
+            cursor: "crosshair",
+          }}
+        />
+      )}
     </div>
   );
 }

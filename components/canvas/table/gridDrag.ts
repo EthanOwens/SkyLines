@@ -1,8 +1,29 @@
 import type { Editor, TLShapeId } from "@tldraw/tldraw";
 import type { TableShape } from "../TableShape";
-import { applyGrid, gridOf } from "@/lib/tables/actions";
-import { cellKey } from "@/lib/tables/formula";
-import { MIN_COL_WIDTH, MIN_ROW_HEIGHT, moveLines, sum, withSize, type Axis, type Pos } from "@/lib/tables/grid";
+import { applyGrid, fillSelection, gridOf } from "@/lib/tables/actions";
+import { cellDisplay, resolveCellType } from "@/lib/tables/cellType";
+import { fillTarget, planFill, type FillPlan } from "@/lib/tables/fill";
+import { cellKey, columnLabel } from "@/lib/tables/formula";
+import {
+  DEFAULT_COL_WIDTH,
+  DEFAULT_ROW_HEIGHT,
+  MAX_COL_WIDTH,
+  MAX_COLUMNS,
+  MAX_ROWS,
+  MIN_COL_WIDTH,
+  MIN_ROW_HEIGHT,
+  TABLE_GUTTER_WIDTH,
+  TABLE_HEADER_HEIGHT,
+  getCellDisplay,
+  moveLines,
+  sum,
+  withSize,
+  type Axis,
+  type Pos,
+  type Range,
+} from "@/lib/tables/grid";
+import { mergeAt } from "@/lib/tables/merges";
+import { tableStyleFor } from "@/lib/tables/styles";
 
 export type MoveDrop = { axis: Axis; px: number };
 
@@ -141,4 +162,132 @@ export function startDragSelect(origin: Pos, grid: HTMLElement, setFocus: (pos: 
   window.addEventListener("pointercancel", stop, true);
   window.addEventListener("blur", stop);
   return stop;
+}
+
+// Where the cells in the line span sit along their axis, in table pixels; lines past the grid take `fallback`.
+function linePx(sizes: number[], hidden: ReadonlySet<number>, from: number, to: number, fallback: number) {
+  let start = 0;
+  let size = 0;
+  for (let i = 0; i <= to; i++) {
+    const s = i < sizes.length ? (hidden.has(i) ? 0 : sizes[i]) : fallback;
+    if (i < from) start += s;
+    else size += s;
+  }
+  return { start, size };
+}
+
+// The line holding `offset`; past the last line it counts default-sized lines the grid would grow by.
+function lineAt(sizes: number[], hidden: ReadonlySet<number>, offset: number, fallback: number) {
+  let acc = 0;
+  for (let i = 0; i < sizes.length; i++) {
+    if (hidden.has(i)) continue;
+    if (offset < acc + sizes[i]) return i;
+    acc += sizes[i];
+  }
+  return sizes.length + Math.floor((offset - acc) / fallback);
+}
+
+export type FillPreview = { left: number; top: number; width: number; height: number };
+
+type StartFillArgs = {
+  editor: Editor;
+  shapeId: TLShapeId;
+  grid: HTMLElement;
+  source: Range;
+  setPreview: (preview: FillPreview | null) => void;
+  // Called with the source plus the filled cells.
+  onFilled: (range: Range) => void;
+};
+
+// Drags the fill handle: tracks the pointer on the window and fills on release (Ctrl or Cmd copies
+// without a series). Returns a function that cancels the drag.
+export function startFill({ editor, shapeId, grid, source, setPreview, onFilled }: StartFillArgs) {
+  const planAt = (ev: PointerEvent): FillPlan | null => {
+    const shape = editor.getShape<TableShape>(shapeId);
+    if (!shape) return null;
+    const { colWidths, rowHeights, settings } = shape.props;
+    const rect = grid.getBoundingClientRect();
+    const scale = rect.width / grid.offsetWidth || 1;
+    const x = (ev.clientX - rect.left) / scale - grid.clientLeft - TABLE_GUTTER_WIDTH;
+    const y = (ev.clientY - rect.top) / scale - grid.clientTop - TABLE_HEADER_HEIGHT;
+    const hiddenRows = new Set([...(settings.hiddenRows ?? []), ...(settings.filteredRows ?? [])]);
+    const hiddenCols = new Set(settings.hiddenCols ?? []);
+    return planFill(source, {
+      col: lineAt(colWidths, hiddenCols, x, DEFAULT_COL_WIDTH),
+      row: lineAt(rowHeights, hiddenRows, y, DEFAULT_ROW_HEIGHT),
+    });
+  };
+  const preview = (plan: FillPlan | null) => {
+    const shape = editor.getShape<TableShape>(shapeId);
+    if (!plan || !shape) return setPreview(null);
+    const { colWidths, rowHeights, settings } = shape.props;
+    const hiddenRows = new Set([...(settings.hiddenRows ?? []), ...(settings.filteredRows ?? [])]);
+    const hiddenCols = new Set(settings.hiddenCols ?? []);
+    const t = fillTarget(source, plan, (plan.axis === "col" ? MAX_COLUMNS : MAX_ROWS) - 1);
+    const cols = linePx(colWidths, hiddenCols, t.c0, t.c1, DEFAULT_COL_WIDTH);
+    const rows = linePx(rowHeights, hiddenRows, t.r0, t.r1, DEFAULT_ROW_HEIGHT);
+    setPreview({ left: TABLE_GUTTER_WIDTH + cols.start, top: TABLE_HEADER_HEIGHT + rows.start, width: cols.size, height: rows.size });
+  };
+  const onMove = (ev: PointerEvent) => preview(planAt(ev));
+  const stop = () => {
+    window.removeEventListener("pointermove", onMove, true);
+    window.removeEventListener("pointerup", onUp, true);
+    window.removeEventListener("pointercancel", cancel, true);
+    window.removeEventListener("blur", cancel);
+    setPreview(null);
+  };
+  const cancel = () => stop();
+  const onUp = (ev: PointerEvent) => {
+    stop();
+    const plan = planAt(ev);
+    if (!plan) return;
+    const filled = fillSelection(editor, shapeId, source, plan, ev.ctrlKey || ev.metaKey);
+    if (filled) onFilled(filled);
+  };
+  window.addEventListener("pointermove", onMove, true);
+  window.addEventListener("pointerup", onUp, true);
+  window.addEventListener("pointercancel", cancel, true);
+  window.addEventListener("blur", cancel);
+  return stop;
+}
+
+// Sizes each column to its widest displayed text (the header label included), as one undo step.
+// Hidden columns, merged cells, wrapped text and checkboxes don't count.
+export function autoFitColumns(editor: Editor, shapeId: TLShapeId, columns: number[], grid: HTMLElement) {
+  const latest = editor.getShape<TableShape>(shapeId);
+  const ctx = document.createElement("canvas").getContext("2d");
+  if (!latest || !ctx) return;
+  const { cells, styles, colWidths, rowHeights, settings } = latest.props;
+  const display = getCellDisplay(cells, colWidths.length, rowHeights.length);
+  const hiddenRows = new Set([...(settings.hiddenRows ?? []), ...(settings.filteredRows ?? [])]);
+  const hiddenCols = new Set(settings.hiddenCols ?? []);
+  const merges = settings.merges ?? [];
+  const family = getComputedStyle(grid).fontFamily;
+  const measure = (text: string, size: number, bold: boolean, italic: boolean) => {
+    ctx.font = `${italic ? "italic " : ""}${bold ? "700 " : ""}${size}px ${family}`;
+    return ctx.measureText(text).width;
+  };
+  const next = [...colWidths];
+  for (const c of columns) {
+    if (hiddenCols.has(c) || c >= colWidths.length) continue;
+    let width = measure(columnLabel(c), 11, false, false) + 12;
+    for (let r = 0; r < rowHeights.length; r++) {
+      if (hiddenRows.has(r) || mergeAt(merges, c, r)) continue;
+      const key = cellKey(c, r);
+      const style = styles[key];
+      const type = resolveCellType(style, settings.columnTypes, settings.headerRow, c, r);
+      if (type === "checkbox" || style?.wrap) continue;
+      const text = cellDisplay(cells[key] ?? "", display(key), style, type);
+      if (!text) continue;
+      const bold = !!(style?.bold || tableStyleFor(settings, r).bold);
+      // The cell's 6px side padding grows to 18px where a chevron or filter button sits.
+      const padding = type === "dropdown" || (settings.filterOn && r === 0) ? 24 : 12;
+      width = Math.max(width, measure(text, style?.fontSize ?? 13, bold, !!style?.italic) + padding + (type === "dropdown" ? 16 : 0));
+    }
+    next[c] = Math.max(MIN_COL_WIDTH, Math.min(MAX_COL_WIDTH, Math.ceil(width) + 1));
+  }
+  if (next.every((w, i) => w === colWidths[i])) return;
+  const sized = withSize({ ...gridOf(latest.props), colWidths: next });
+  editor.markHistoryStoppingPoint("auto-fit table columns");
+  editor.updateShape<TableShape>({ id: shapeId, type: "table", props: { w: sized.w, colWidths: sized.colWidths } });
 }

@@ -29,6 +29,7 @@ import {
   toTsv,
   type Axis,
   type Pos,
+  type Range,
 } from "@/lib/tables/grid";
 import {
   anchorStyle,
@@ -68,7 +69,7 @@ import { cleanFilters, distinctValues, FIRST_FILTER_ROW } from "@/lib/tables/fil
 import { TableContextMenu, type TableMenuItem } from "./TableContextMenu";
 import { parseRules } from "@/lib/tables/conditional";
 import { TableGrid, gutterStyle } from "./TableGrid";
-import { startDragSelect, startMove, startResize, type MoveDrop } from "./gridDrag";
+import { autoFitColumns, startDragSelect, startFill, startMove, startResize, type FillPreview, type MoveDrop } from "./gridDrag";
 import { useTableSelection } from "./useTableSelection";
 
 const NO_MERGES: Merge[] = [];
@@ -94,6 +95,7 @@ export function TableShapeComponent({ shape }: { shape: TableShape }) {
   const [filterMenu, setFilterMenu] = useState<{ col: number; x: number; y: number } | null>(null);
   const dragCleanupRef = useRef<(() => void) | null>(null);
   const [moveDrop, setMoveDrop] = useState<MoveDrop | null>(null);
+  const [fillPreview, setFillPreview] = useState<FillPreview | null>(null);
   const draft = useAppStore((s) => s.tableDraft);
   const editingCell = draft && draft.shapeId === shape.id ? draft : null;
   const suggest = useFormulaSuggest(editingCell?.value ?? null, editingCell?.caret ?? 0, editingCell?.from === "cell");
@@ -432,6 +434,48 @@ export function TableShapeComponent({ shape }: { shape: TableShape }) {
     return true;
   }
 
+  function beginFill(source: Range) {
+    if (!gridRef.current) return;
+    dragCleanupRef.current?.();
+    const stop = startFill({
+      editor,
+      shapeId: shape.id,
+      grid: gridRef.current,
+      source,
+      setPreview: setFillPreview,
+      onFilled: (filled) => {
+        setAnchor({ col: filled.c0, row: filled.r0 });
+        setFocus({ col: filled.c1, row: filled.r1 });
+      },
+    });
+    dragCleanupRef.current = stop;
+  }
+
+  // Fits the column, or every selected column when it is one of them.
+  function autoFit(col: number) {
+    if (!isEditing || !gridRef.current) return;
+    const selectedCols = selectedIndices("col");
+    autoFitColumns(editor, shape.id, selectedCols.includes(col) ? selectedCols : [col], gridRef.current);
+  }
+
+  // The handle sits on the last visible cell of a single selected range, and not while a cell is open for editing.
+  function fillHandlePos() {
+    if (!isEditing || editingCell || multi) return null;
+    const lastVisible = (from: number, to: number, hidden: ReadonlySet<number>) => {
+      for (let i = to; i >= from; i--) if (!hidden.has(i)) return i;
+      return null;
+    };
+    const c = lastVisible(range.c0, range.c1, hiddenCols);
+    const r = lastVisible(range.r0, range.r1, hiddenRows);
+    if (c === null || r === null) return null;
+    const edge = (sizes: number[], hidden: ReadonlySet<number>, to: number) =>
+      sizes.reduce((acc, size, i) => (i <= to && !hidden.has(i) ? acc + size : acc), 0);
+    return {
+      left: TABLE_GUTTER_WIDTH + edge(colWidths, hiddenCols, c),
+      top: TABLE_HEADER_HEIGHT + edge(rowHeights, hiddenRows, r),
+    };
+  }
+
   // Stopping the capture-phase event keeps it from tldraw but also from descendants'
   // React handlers, so cell, header and resize clicks are resolved here from the target.
   function onGridPointerDown(e: React.PointerEvent<HTMLElement>) {
@@ -450,6 +494,10 @@ export function TableShapeComponent({ shape }: { shape: TableShape }) {
       e.stopPropagation();
       if (handle && e.button === 0) {
         startResize(editor, shape.id, e, handle);
+        return;
+      }
+      if (target.closest("[data-fill-handle]") && e.button === 0) {
+        beginFill(range);
         return;
       }
     }
@@ -970,10 +1018,25 @@ export function TableShapeComponent({ shape }: { shape: TableShape }) {
           inSelection={inSelection}
           editingCell={editingCell}
           inputRef={inputRef}
+          fillHandle={fillHandlePos()}
+          onAutoFit={autoFit}
           onPointerDownCapture={onGridPointerDown}
           onTouchEndCapture={interactive}
           {...cellHandlers}
         />
+        {fillPreview && (
+          <div
+            data-fill-preview=""
+            style={{
+              position: "absolute",
+              zIndex: 3,
+              pointerEvents: "none",
+              boxSizing: "border-box",
+              border: "2px dashed var(--ring)",
+              ...fillPreview,
+            }}
+          />
+        )}
         {moveDrop && (
           <div
             style={{
