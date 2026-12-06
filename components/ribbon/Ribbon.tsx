@@ -24,6 +24,7 @@ import { importCsvTable } from "@/lib/tables/actions";
 import { CellLinkDialog } from "@/components/canvas/table/CellLinkDialog";
 import { DropdownListDialog } from "./DropdownListDialog";
 import { TableMergeConfirm } from "./TableMergeConfirm";
+import { TableFormatTab } from "./TableFormatTab";
 import { TableTab } from "./TableTab";
 import { StickyNotesHome } from "@/components/sticky/StickyNotesHome";
 import { cn } from "@/lib/utils";
@@ -63,7 +64,7 @@ import {
 
 // The Draw tab only appears on /canvas.
 
-type RibbonTab = "insert" | "format" | "draw" | "table";
+type RibbonTab = "insert" | "format" | "draw" | "table" | "cell-format";
 
 // Same trailing-slash normalization as AppShell (trailingSlash: true).
 function normalizePathname(pathname: string | null): string | null {
@@ -613,21 +614,29 @@ export function Ribbon() {
     setSeenTableEditing(tableEditing);
     setTableTabOpen(tableEditing);
   }
+  // Which of the two table tabs shows when editing starts: the one last used.
+  const [tableTabId, setTableTabId] = useState<"table" | "cell-format">("table");
   const showTableTab = tableEditing && tableTabOpen;
 
   // Fall back to Insert if the Draw tab is open when leaving /canvas.
   const userTab = activeTab === "draw" && !isCanvasRoute ? "insert" : activeTab;
-  const effectiveTab: RibbonTab = showTableTab ? "table" : userTab;
+  const effectiveTab: RibbonTab = showTableTab ? tableTabId : userTab;
 
   const tabs: { id: RibbonTab; label: string }[] = [
     { id: "insert", label: "Insert" },
     { id: "format", label: "Format" },
     ...(isCanvasRoute ? ([{ id: "draw", label: "Draw" }] as const) : []),
-    ...(tableEditing ? ([{ id: "table", label: "Table" }] as const) : []),
+    ...(tableEditing
+      ? ([
+          { id: "table", label: "Table" },
+          { id: "cell-format", label: "Cell format" },
+        ] as const)
+      : []),
   ];
 
   function selectTab(id: RibbonTab) {
-    if (id === "table") {
+    if (id === "table" || id === "cell-format") {
+      setTableTabId(id);
       setTableTabOpen(true);
       return;
     }
@@ -683,6 +692,7 @@ export function Ribbon() {
           <button
             key={tab.id}
             type="button"
+            data-ribbon-tab={tab.id}
             onClick={() => selectTab(tab.id)}
             className={cn(
               "rounded-t-md px-3 py-1 text-sm transition-colors",
@@ -708,6 +718,7 @@ export function Ribbon() {
         {effectiveTab === "format" && <FormatTab />}
         {effectiveTab === "draw" && <DrawTab />}
         {effectiveTab === "table" && activeCanvasEditor && <TableTab editor={activeCanvasEditor} />}
+        {effectiveTab === "cell-format" && activeCanvasEditor && <TableFormatTab editor={activeCanvasEditor} />}
       </div>
     </div>
   );
